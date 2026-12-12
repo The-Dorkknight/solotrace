@@ -25,7 +25,9 @@ import zipfile
 from typing import Dict, List, Optional, Tuple
 
 from .. import APP_NAME, __build_date__, __version__, title as app_title
-from .. import coil, demos, gerber, library, render
+from .. import coil, datasheet, demos, gerber, library, render
+from .. import schematic as sch
+from .schsession import SchematicSession
 from ..library import _natural, short_name
 
 
@@ -46,6 +48,8 @@ from ..drc import after_part_edit, part_collisions, run_drc, summarize
 from ..geom import Cap, dist, seg_point_dist, shape_dist
 from ..islands import (ground_net, guess_ground, make_pads_deadbug, plan as island_plan, ready as island_ready,
                        spoke_width)
+from ..printresist import (DANGER as PRINT_RESIST_DANGER, PrintResistOptions, generate as presist_generate,
+                           validate as presist_validate)
 from ..laser import LaserOptions, frame_gcode, generate as laser_generate, speed_power_card, trace_ladder_card, validate
 from ..parts import FIXED_STYLE_KINDS, PadDef, PartDef
 from ..placer import Placer
@@ -172,7 +176,7 @@ class Job:
         threading.Thread(target=run, daemon=True).start()
 
 
-class Session:
+class Session(SchematicSession):
     """One board being edited, with everything the page needs to show it."""
 
     def __init__(self, board: Optional[Board] = None, path: Optional[str] = None,
@@ -207,6 +211,9 @@ class Session:
         self.auto_tidy = True
         self.width_scope = "segment"
         self.show_air = True
+        # the Schematic tab is for people who want to sketch first; the quick route (parts, wire, place,
+        # route) is the default, so the tab stays out of sight until this is switched on
+        self.show_schematic = bool(load_config().get("show_schematic", False))
         self.show_grid = True
         self.lib = library.all_parts()
         self.lib.update({pid: d for pid, d in self.board.defs.items() if pid not in self.lib})
@@ -395,6 +402,8 @@ class Session:
         self.cut_start = None
         if self.tool in ("place", "wire", "trace", "jumper", "trim", "cut", "island", "via"):
             self.set_tool("select")
+        if self.view == "schematic":
+            self.armed = None
         self.sel = {}
         self.touch()
 
@@ -514,6 +523,12 @@ class Session:
             self.island_press(wx, wy, shift)
         elif t == "select":
             hit = self.hit_test(wx, wy)
+            edge = "" if hit else self.board_edge(wx, wy)
+            if edge:
+                self.drag = {"board_resize": edge}
+                self.status("Board edge: drag to resize (%s). Parts and traces keep their places." % (
+                    "corner" if len(edge) > 1 else "edge"))
+                return
             if "part" in hit and "pin" not in hit and self.sel == hit:
                 isl = self.island_at(wx, wy)
                 if isl is not None:
@@ -556,6 +571,23 @@ class Session:
         elif t == "jumper":
             self.jumper_click(wx, wy)
 
+    def board_edge(self, wx: float, wy: float) -> str:
+        """Which board edge(s) a press at this point grabs: letters from l, r, b (bottom), t (top)."""
+        b = self.board
+        tol = max(0.6, 7.0 / self.scale)
+        if not (-tol <= wx <= b.width + tol and -tol <= wy <= b.height + tol):
+            return ""
+        e = ""
+        if abs(wx) <= tol:
+            e += "l"
+        elif abs(wx - b.width) <= tol:
+            e += "r"
+        if abs(wy) <= tol:
+            e += "b"
+        elif abs(wy - b.height) <= tol:
+            e += "t"
+        return e
+
     def drag_to(self, wx: float, wy: float, final: bool = True) -> None:
         """Move what ``press`` picked up to this point (the page sends one of these when the mouse
         is let go, after showing a ghost while it moved)."""
@@ -571,6 +603,20 @@ class Session:
                 self.add_island((x0 + x1) / 2, (y0 + y1) / 2, abs(x1 - x0), abs(y1 - y0))
             else:
                 self.add_island(x0, y0)
+            return
+        if "board_resize" in d:
+            self.drag = None
+            e = d["board_resize"]
+            sx, sy = self.snap((wx, wy))
+            self.push_undo()
+            if b.grow(left=-sx if "l" in e else 0.0, bottom=-sy if "b" in e else 0.0,
+                      right=sx - b.width if "r" in e else 0.0, top=sy - b.height if "t" in e else 0.0):
+                if "l" in e or "b" in e:
+                    self.want_fit = True
+                self.status("Board is now %.4g x %.4g mm." % (b.width, b.height))
+                self.touch()
+            else:
+                self.undo.pop()
             return
         moved = False
         if "island" in d:
@@ -695,7 +741,7 @@ class Session:
 
     def part_report(self, ref: str, what: str = "Moved") -> list:
         """After a part has moved, turned, been mirrored or placed: mark what it now collides with and
-        say so (traces never follow a part, so this is where a pad dropped on a trace is caught)."""
+        say so (traces follow the part; this is where a pad dropped on another net's trace is caught)."""
         issues, msg = after_part_edit(self.board, ref, what)
         self.marks = [(i.x, i.y) for i in issues if i.severity != "info"]
         self.status(msg)
@@ -1431,10 +1477,7 @@ class Session:
         if on:
             g = ground_net(b)
             if g:
-                before = len(b.traces)
-                b.traces = [t for t in b.traces if t.manual or t.net != g]
-                if len(b.traces) != before:
-                    msg.append("Removed %d automatic %s trace(s): the fill joins them." % (before - len(b.traces), g))
+                # traces already laid stay (a ground trace inside the fill just merges with it)
                 msg.insert(0, "Ground fill on: ground fill on %s, %.2g mm gap round everything else." % (g, max(gap, st.clearance)))
             else:
                 msg.insert(0, "Ground fill on, but there is no net to use as ground yet; wire some pins first.")
@@ -1476,6 +1519,11 @@ class Session:
         if key == "allow_jumpers":
             st.allow_jumpers = bool(value)
             self.status("Auto-route %s add wire-link jumpers." % ("may" if st.allow_jumpers else "will NOT"))
+        elif key == "fillets":
+            st.fillets = bool(value)
+            self.board.touch()
+            self.status("Filleted pads %s: a copper wedge where each trace meets a pad (only where it keeps clearance)."
+                        % ("on" if st.fillets else "off"))
         elif key == "keep_out_under_parts":
             st.keep_out_under_parts = bool(value)
             self.status("Auto-route will %s. Route again to apply it." % (
@@ -1578,14 +1626,19 @@ class Session:
             return {"label": j.label, "msg": j.msg, "frac": j.frac, "done": False}
         self.job = None
         if j.error:
+            self._then_route = False
             self.alert("%s failed:\n%s" % (j.label, j.error), "error")
             self.status("%s failed." % j.label)
         else:
             j.on_done(j.result)
         self.touch()
+        nj = self.job
+        if nj is not None and not nj.done:           # the finished job started another (Place and route from sketch)
+            return {"label": nj.label, "msg": nj.msg, "frac": nj.frac, "done": False}
         return None
 
     def cancel_job(self) -> None:
+        self._then_route = False
         if self.job:
             self.job.cancel = True
             self.status("Cancelling...")
@@ -1618,6 +1671,12 @@ class Session:
             self.status("Placement done: " + res.summary() + ". Automatic routes were removed."
                         + (" %d COLLISION(S) between parts and the hand-drawn traces that stayed, marked red: "
                            "re-route or redraw them." % len(hits) if hits else ""))
+            if self._then_route:                      # Place and route from sketch: now the routing half
+                self._then_route = False
+                self.view = "layout"
+                self.sel = {}
+                self.want_fit = True
+                self.auto_route()
 
         self.run_job("Placing", func, done)
 
@@ -1780,6 +1839,23 @@ class Session:
         if name in demos.DEMOS:
             self.load_board(demos.DEMOS[name]())
             self.status("Loaded example '%s'. Try Auto-place then Auto-route." % name)
+            if name.startswith("Sketch") and not self.show_schematic:
+                self.set_show_schematic(True)
+                self.status("Loaded example '%s'. It is drawn in the Schematic tab, which is now switched on "
+                            "(Board > Show the Schematic tab turns it off again)." % name)
+
+    def set_show_schematic(self, on: bool) -> None:
+        """Show or hide the Schematic tab (kept for next time). Hiding it takes you back to the layout;
+        a drawing already in the board is kept and saved either way."""
+        self.show_schematic = bool(on)
+        cfg = load_config()
+        cfg["show_schematic"] = self.show_schematic
+        save_config(cfg)
+        if not on and self.view == "schematic":
+            self.set_view("layout")
+        self.status("The Schematic tab is %s." % ("on: the Layout | Schematic tabs are at the top" if on
+                                                   else "off. Board > Show the Schematic tab brings it back"))
+        self.touch()
 
     def import_netlist_text(self, text: str, name: str) -> Optional[str]:
         try:
@@ -1855,6 +1931,35 @@ class Session:
         job = laser_generate(self.board, o, self.board.name, layer=layer)
         cfg = load_config()
         cfg["laser"] = o.to_dict()
+        save_config(cfg)
+        return job, o, []
+
+    # ------------------------------------------------------------- 3D-printed resist (very experimental)
+    def resist_options(self, vals: Optional[dict] = None) -> PrintResistOptions:
+        o = PrintResistOptions.from_dict(load_config().get("printresist", {}))
+        o.acknowledge = False                  # asked every time, never remembered
+        for k, v in (vals or {}).items():
+            if not hasattr(o, k):
+                continue
+            cur = getattr(o, k)
+            try:
+                v = bool(v) if isinstance(cur, bool) else int(float(v)) if isinstance(cur, int) else \
+                    float(v) if isinstance(cur, float) else str(v)
+            except (TypeError, ValueError):
+                continue
+            setattr(o, k, v)
+        return o
+
+    def resist_job(self, vals: dict):
+        o = self.resist_options(vals)
+        probs = presist_validate(self.board, o)
+        if probs:
+            return None, o, probs
+        job = presist_generate(self.board, o, self.board.name)
+        cfg = load_config()
+        d = o.to_dict()
+        d["acknowledge"] = False
+        cfg["printresist"] = d
         save_config(cfg)
         return job, o, []
 
@@ -1974,16 +2079,20 @@ class Session:
             "island_new": dict(self.island_new),
             "backplane": b.settings.backplane, "island_mode": b.settings.island_mode,
             "dirty": self.dirty, "can_undo": bool(self.undo), "can_redo": bool(self.redo),
-            "path": self.path, "show_air": self.show_air,
+            "path": self.path, "show_air": self.show_air, "show_schematic": self.show_schematic,
             "status": self.status_text, "parts_mode": self.parts_mode,
             "settings": {"allow_jumpers": b.settings.allow_jumpers, "keep_out": b.settings.keep_out_under_parts,
+                         "fillets": b.settings.fillets,
                          "router": b.settings.router, "placer": b.settings.placer,
                          "island_mode": b.settings.island_mode, "backplane": b.settings.backplane},
             "default_style": self.default_style, "auto_tidy": self.auto_tidy,
             "version": __version__, "build": __build_date__, "wip": WIP_TEXT,
-            "want_fit": self.want_fit,
+            "want_fit": self.want_fit, "view": self.view,
         }
         self.want_fit = False
+        if self.view == "schematic":
+            out["sch"] = self.sch_scene()
+            self.sch_fit = False
         if pp is not None:
             out["plane"] = {"rect": list(pp.rect), "cut": [shape_json(s) for s in pp.cut],
                             "fat": [shape_json(s) for s in pp.fat]}
@@ -2070,6 +2179,8 @@ class Session:
         """The 'Selection' panel as widgets: label, entry, select, check, radio, button, slider, sep."""
         b = self.board
         s = self.sel
+        if self.view == "schematic":
+            return self.sch_panel()
         if "trace" in s and s["trace"] < len(b.traces) and b.traces[s["trace"]].widths:
             return self._panel_trace()
         if "jumper" in s and s["jumper"] < len(b.jumpers):
@@ -2169,6 +2280,10 @@ class Session:
             out.append({"t": "label", "muted": True, "text": "SMD part: it sits on the COPPER side, so it is mirrored in "
                         "the component-side view (press M to see it as you will solder it). Its pads are plain copper "
                         "lands with no holes."})
+        elif d.kind == "strip" and d.id.startswith("SJ"):
+            out.append({"t": "label", "muted": True, "text": "Solder jumper: flat pads, no holes. An open gap is bridged with a blob "
+                        "of solder; a closed pair has a thin copper neck you cut with a knife to open it. Closed pairs are "
+                        "already one net. To switch a placed jumper between open and closed, delete it and place the other."})
         elif d.kind == "strip":
             out.append({"t": "label", "muted": True, "text": "Hole strip: one bar of copper, one pin, every hole on the same "
                         "net. Through-hole and deadbug at once: push a pin or lead through any hole, or solder a wire or SMD "
@@ -2468,13 +2583,13 @@ class Session:
             nets = sorted(b.nets)
             n_tht = sum(1 for r, pl in b.parts.items() if (pl.style != "dead" or pl.pad_styles) and not b.is_smd(r))
             sw = spoke_width(st)
-            fields = [{"k": "on", "label": "Ground fill on (deadbug / Manhattan style)", "type": "check", "value": st.island_mode},
+            fields = [{"k": "on", "label": "Ground fill on (copper pour; works with drilled pads and the traces you have laid)", "type": "check", "value": st.island_mode},
                       {"k": "net", "label": "Ground net", "type": "select", "value": st.island_net if st.island_net in b.nets else "",
                        "options": [["", "Guess (%s)" % (guess or "none yet")]] + [[n, n] for n in nets]},
                       {"k": "gap", "label": "Gap round every other net (mm)", "type": "number", "value": st.island_gap},
                       {"k": "grow", "label": "Fatten islands by (mm)", "type": "number", "value": st.island_grow},
                       {"k": "dead", "label": "Make every pad a deadbug pad (no holes to drill)", "type": "check",
-                       "value": (not st.island_mode) and n_tht > 0},
+                       "value": False},
                       {"k": "drop", "label": "Cut away pieces of fill no ground pin sits on", "type": "check", "value": st.island_drop_floating},
                       {"k": "sep1", "label": "Thermal reliefs (ground pads: a ring of bare board bridged by spokes)", "type": "head"},
                       {"k": "relief", "label": "Thermal reliefs on ground pads", "type": "check", "value": st.relief},
@@ -2526,6 +2641,31 @@ class Session:
                                 {"label": "Import a KiCad .kicad_mod...", "cmd": "pick_file", "args": {"what": "kicad"}}],
                     "info": "The outline is drawn round the pads. Through-hole only. Saved as a small .json file in %s."
                             % library.user_part_dir()}
+        if name == "datasheet":
+            res = getattr(self, "_ds", None)
+            if res is None:
+                return {"title": "Part from a datasheet PDF", "fields": [],
+                        "buttons": [{"label": "Open a datasheet PDF...", "cmd": "pick_file", "args": {"what": "pdf"}}],
+                        "info": "Pick the PDF datasheet of a part. SoloTrace reads its text (not pictures), guesses the "
+                                "package from names like PDIP-8, TO-220 or TO-126, reads the pin names from the pin "
+                                "table and the package sketch, and shows the result for you to check before it is "
+                                "saved under My parts. Nothing is uploaded: the file is read here."}
+            key = getattr(self, "_ds_key", None) or res.best_key() or "DIP8_N"
+            choices = res.footprint_choices()
+            if key not in [k for k, _ in choices]:
+                choices.insert(0, (key, key))
+            fp = datasheet.footprint_for(key)
+            return {"title": "Part from a datasheet PDF", "submit": "save_datasheet_part", "ok": "Save part and place",
+                    "datasheet": True,
+                    "fields": [{"k": "name", "label": "Part name", "type": "text", "value": res.name},
+                               {"k": "fp", "label": "Footprint", "type": "select", "value": key,
+                                "options": [[k, t] for k, t in choices]},
+                               {"k": "labels", "label": "Pin labels, pin 1 first ('.' = none)", "type": "text",
+                                "value": res.labels_text(key)},
+                               {"k": "report", "label": "What was found", "type": "textarea", "value": res.report(key)}],
+                    "buttons": [{"label": "Open another PDF...", "cmd": "pick_file", "args": {"what": "pdf"}}],
+                    "info": "CHECK the names against the datasheet's drawing before etching: this is a best guess "
+                            "from the text of the PDF. %s Labels longer than 6 characters are shortened." % (fp.note if fp else "")}
         if name == "coil":
             return {"title": "PCB coil generator", "submit": "save_coil", "ok": "Save coil and place",
                     "fields": [{"k": "mode", "label": "I know", "type": "select", "value": "uh",
@@ -2571,6 +2711,33 @@ class Session:
                             "eye protection and ventilate. Run the test cards before a real board.",
                     "info": "Setup: jog the laser to the lower-left corner of the board as you look at the COPPER side and "
                             "set that as the work zero. Preview: component-side view; orange = paint burned off."}
+        if name == "printresist":
+            o = self.resist_options()
+            fields = [{"k": "acknowledge", "type": "check", "value": False,
+                       "label": "I have read the red box. I know this can wreck my nozzle and bed."}]
+            for k, t in (("board_thickness", "Board thickness, measured (mm)"),
+                         ("z_offset", "Z offset (mm, added to the first-layer height)"),
+                         ("layer_height", "Layer height (mm)"), ("nozzle", "Nozzle (mm)"),
+                         ("line_width", "Line width (mm)"), ("overlap", "Line overlap (0 to 0.5)"),
+                         ("filament_dia", "Filament diameter (mm)"), ("flow", "Flow multiplier"),
+                         ("hotend", "Hot end (deg C)"), ("bed", "Bed (deg C, 0 = off)"),
+                         ("feed", "Print speed (mm/min)"), ("travel", "Travel speed (mm/min)"),
+                         ("z_speed", "Z speed (mm/min)"), ("retract", "Retraction (mm)"), ("z_hop", "Z hop (mm)"),
+                         ("origin_x", "Board lower-left on the bed: X (mm)"), ("origin_y", "... Y (mm)"),
+                         ("bed_x", "Bed size X (mm)"), ("bed_y", "Bed size Y (mm)"),
+                         ("trace_comp", "Trace adjust (mm per side, + fatter)"),
+                         ("hole_dia", "Open gap at each hole centre (mm, 0 = print over)")):
+                fields.append({"k": k, "label": t, "type": "number", "value": getattr(o, k)})
+            for k, t in (("mirror", "Mirror for the copper side (normal: leave ticked)"),
+                         ("home", "Start with G28 (home all axes)")):
+                fields.append({"k": k, "label": t, "type": "check", "value": getattr(o, k)})
+            return {"title": "3D-printed etch resist - VERY EXPERIMENTAL", "fields": fields, "printresist": True,
+                    "ok": "Save G-code", "warn": PRINT_RESIST_DANGER,
+                    "info": "Lay the copper-clad board copper side UP on the bed with its lower-left corner (as you "
+                            "look at the copper side) at the X and Y above. The nozzle will print at board thickness + "
+                            "layer height + Z offset. Before you start, jog the nozzle to that height by hand over the "
+                            "real board and check it with a sheet of paper. Preview: component-side view; orange = "
+                            "plastic. Not tried on a real printer."}
         raise KeyError(name)
 
     def apply_islands(self, v: dict) -> Optional[str]:
@@ -2616,6 +2783,51 @@ class Session:
             return {"ok": False, "report": str(exc)}
         return {"ok": res.ok, "report": res.summary()}
 
+    # ---------------------------------------------------------------- part from a datasheet PDF
+    def datasheet_read(self, b64: str, name: str = "") -> Tuple[Optional[dict], Optional[str]]:
+        """Read a datasheet PDF (base64) and open the review dialog with the guess."""
+        import base64
+        try:
+            data = base64.b64decode(b64 or "")
+        except (ValueError, TypeError):
+            return None, "Could not read that file."
+        if len(data) > 60 * 1024 * 1024:
+            return None, "That PDF is %d MB; datasheets over 60 MB are not read." % (len(data) // (1024 * 1024))
+        try:
+            self._ds = datasheet.analyse(data, name)
+        except datasheet.PdfError as exc:
+            return None, "Could not read %s: %s" % (name or "the PDF", exc)
+        except Exception as exc:          # noqa: BLE001  a damaged file must never stop the app
+            return None, "Could not read %s (%s: %s). Try saving it again as a new PDF from a PDF viewer." % (
+                name or "the PDF", type(exc).__name__, exc)
+        self._ds_file = name
+        self._ds_key = self._ds.best_key() or (self._ds.footprint_choices() or [("DIP8_N", "")])[0][0]
+        return self.dialog("datasheet"), None
+
+    def datasheet_relabel(self, key: str) -> dict:
+        res = getattr(self, "_ds", None)
+        if res is None or datasheet.footprint_for(key) is None:
+            return {"labels": "", "report": "Pick a datasheet first."}
+        self._ds_key = key
+        return {"labels": res.labels_text(key), "report": res.report(key)}
+
+    def save_datasheet_part(self, vals: dict) -> Optional[str]:
+        key = str(vals.get("fp") or "")
+        try:
+            part = datasheet.make_part(key, str(vals.get("labels", "")), str(vals.get("name", "")),
+                                       getattr(self, "_ds_file", ""))
+        except ValueError as exc:
+            return str(exc)
+        try:
+            fn = library.save_user_part(part)
+        except OSError as exc:
+            return "Could not save the part: %s" % exc
+        self.lib[part.id] = part
+        self.arm_part(part.id)
+        self.status("Saved %s to %s with %d pin labels. It is under My parts and armed: click the board to place it."
+                    % (part.name, fn, len(part.labels)))
+        return None
+
     def save_coil(self, vals: dict) -> Optional[str]:
         """The coil generator: design it, save it under My parts and arm it so one click places it."""
         try:
@@ -2630,7 +2842,7 @@ class Session:
         except OSError as exc:
             return "Could not save the coil: %s" % exc
         self.lib[part.id] = part
-        self.armed = part.id
+        self.arm_part(part.id)
         self.status("Saved %s to %s. It is under My parts and armed: click the board to place it." % (part.name, fn))
         return None
 
@@ -2664,7 +2876,7 @@ class Session:
             # what the page needs to draw the ghost; the rest (Trace objects for a trace drag) stays here
             out["drag"] = None if self.drag is None else {k: v for k, v in self.drag.items()
                                                           if k in ("ref", "dx", "dy", "trace", "seg", "via",
-                                                                   "island", "draw_island", "resize")}
+                                                                   "island", "draw_island", "resize", "board_resize")}
         elif name == "drag_to":
             self.drag_to(f("x"), f("y"))
         elif name == "double":
@@ -2692,7 +2904,43 @@ class Session:
         elif name == "rotate":
             self.rotate(int(a.get("step", 90)))
         elif name == "delete":
-            self.delete_selection()
+            if self.view == "schematic":
+                self.sch_delete()
+            else:
+                self.delete_selection()
+        elif name == "set_view":
+            if str(a.get("view")) == "schematic" and not self.show_schematic:
+                self.status("The Schematic tab is switched off: Board > Show the Schematic tab turns it on.")
+            else:
+                self.set_view(str(a.get("view", "layout")))
+        elif name == "show_schematic":
+            self.set_show_schematic(bool(a.get("value", False)))
+        elif name == "sch_select":
+            self.sch_select(str(a.get("kind", "")), str(a.get("ref", a.get("index", ""))))
+        elif name == "sch_add":
+            out["error"] = self.sch_add(str(a.get("pid", self.armed or "")), int(f("x")), int(f("y")), int(f("rot")), bool(a.get("mirror")))
+        elif name == "sch_move":
+            self.sch_move(str(a.get("ref", "")), int(f("x")), int(f("y")), a.get("rot"), a.get("mirror"))
+        elif name == "sch_turn":
+            self.sch_turn(str(a.get("ref", "")), str(a.get("what", "rot")))
+        elif name == "sch_wire":
+            self.sch_wire(a.get("pts", []))
+        elif name == "sch_label":
+            out["error"] = self.sch_label(int(f("x")), int(f("y")), str(a.get("net", "")), str(a.get("kind", "net")))
+        elif name == "sch_rename_label":
+            self.sch_rename_label(idx("index", -1), str(a.get("value", a.get("net", ""))))
+        elif name == "sch_variant":
+            self.sch_variant(str(a.get("ref", "")), str(a.get("value", "")))
+        elif name == "sch_noconnect":
+            self.sch_noconnect(str(a.get("pin", "")))
+        elif name == "sch_draw_all":
+            self.sch_draw_all()
+        elif name == "sch_sync":
+            self.sch_sync()
+        elif name == "sch_style":
+            self.sch_style(str(a.get("value", "iec")))
+        elif name == "place_and_route":
+            self.place_and_route()
         elif name == "delete_part":
             self.sel = {"part": str(a.get("ref"))}
             self.delete_selection()
@@ -2751,8 +2999,10 @@ class Session:
             self.set_value(str(a.get("ref")), str(a.get("value", "")))
         elif name == "pin_labels_preset":
             self.set_pin_labels_preset(str(a.get("ref")), str(a.get("value", "(none)")))
+            sch.refresh_symbol(self.board, str(a.get("ref")))
         elif name == "pin_labels_text":
             self.set_pin_labels_text(str(a.get("ref")), str(a.get("value", "")))
+            sch.refresh_symbol(self.board, str(a.get("ref")))
         elif name == "focus_value":
             self.sel = {"part": str(a.get("ref"))}
             out["focus"] = "value"
@@ -2805,15 +3055,8 @@ class Session:
             self.set_islands(bool(a.get("on")), str(a.get("net", "")), f("gap", 0.6), f("grow", 1.0), bool(a.get("dead")))
         elif name == "toggle_islands":
             st = b.settings
-            on = not st.island_mode
-            if on and any((pl.style != "dead" or pl.pad_styles) and not b.is_smd(r) for r, pl in b.parts.items()) \
-                    and not a.get("answered"):
-                self.alerts.append({"kind": "ask", "text": "A ground-fill board is usually built with the parts soldered "
-                                    "straight onto the copper.\n\nMake every pad a deadbug pad (no holes to drill)?",
-                                    "cmd": "toggle_islands", "args": {"answered": True, "dead": True},
-                                    "no_cmd": "toggle_islands", "no_args": {"answered": True, "dead": False}})
-            else:
-                self.set_islands(on, st.island_net, st.island_gap, st.island_grow, bool(a.get("dead")))
+            # the fill and deadbug pads are separate choices: the fill works round drilled pads and traces
+            self.set_islands(not st.island_mode, st.island_net, st.island_gap, st.island_grow, False)
         elif name == "apply_settings":
             out["error"] = self.apply_settings(a.get("values", {}))
         elif name == "apply_islands":
@@ -2822,6 +3065,15 @@ class Session:
             out["error"] = self.apply_backplane(a.get("values", {}))
         elif name == "save_part":
             out["error"] = self.save_part(a.get("values", {}))
+        elif name == "datasheet_read":
+            dlg, err = self.datasheet_read(str(a.get("b64", "")), str(a.get("name", "")))
+            if dlg:
+                out["dialog"] = dlg
+            out["error"] = err
+        elif name == "datasheet_relabel":
+            out.update(self.datasheet_relabel(str(a.get("key", ""))))
+        elif name == "save_datasheet_part":
+            out["error"] = self.save_datasheet_part(a.get("values", {}))
         elif name == "save_coil":
             out["error"] = self.save_coil(a.get("values", {}))
         elif name == "coil_calc":

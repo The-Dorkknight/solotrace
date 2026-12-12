@@ -56,6 +56,7 @@ class RouteOptions:
         self.max_expansions = 250000
         self.polish = True            # after routing: re-route each net once against the rest, keep if better
         self.polish_passes = 2
+        self.ripup_blockers = True    # re-routing one net may also re-route nearby nets that box it in
         self.smooth = True            # enlarge chamfers on wide traces where there is room
         self.under_part_cost = 0.3    # extra cost per grid step under a part's body (keeps the area
                                       # between DIP rows free unless going round costs much more)
@@ -1127,7 +1128,64 @@ class AutoRouter:
         b.traces = [t for t in b.traces if t.manual or t.net not in ns]
         b.jumpers = [j for j in b.jumpers if (not j.auto) or j.net not in ns]
         b.touch()
-        return self._route(names, ns)
+        res = self._route(names, ns)
+        if res.failed_nets and self.opt.ripup_blockers and not (self.cancel and self.cancel()):
+            res = self._with_blockers_moved(names, ns, res)
+        return res
+
+    def _blockers_of(self, failed: List[str], ns: Set[str]) -> List[str]:
+        """Nets with automatic copper near the pins of the failed nets: the ones that may be in the way."""
+        b = self.board
+        out: List[Tuple[float, str]] = []
+        boxes = []
+        for f in failed:
+            pts = [b.pin_pos(p) for p in b.nets[f].pins if b.has_pin(p)]
+            if pts:
+                m = 4.0
+                boxes.append((min(p[0] for p in pts) - m, min(p[1] for p in pts) - m,
+                              max(p[0] for p in pts) + m, max(p[1] for p in pts) + m))
+        for n in b.nets:
+            if n in ns or n == _fill_net(b):
+                continue
+            auto = [t for t in b.traces if t.net == n and not t.manual and not t.rigid]
+            if not auto or b.rigid_links(n):
+                continue
+            hit = 0
+            for t in auto:
+                for (x0, y0, x1, y1) in boxes:
+                    if any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in t.points):
+                        hit += 1
+                        break
+            if hit:
+                out.append((-hit, n))
+        return [n for _, n in sorted(out)][:6]
+
+    def _with_blockers_moved(self, names: List[str], ns: Set[str], res: "RouteResult") -> "RouteResult":
+        """A net with everything else frozen can be boxed in by a neighbour's route. Take the nearby
+        automatic routes up as well and route all of them together; keep that only if it completes
+        more nets, otherwise put the old copper back exactly."""
+        import copy
+        b = self.board
+        blockers = self._blockers_of(res.failed_nets, ns)
+        if not blockers:
+            return res
+        saved = (copy.deepcopy(b.traces), copy.deepcopy(b.jumpers))
+        allset = set(ns) | set(blockers)
+        b.traces = [t for t in b.traces if t.manual or t.net not in allset]
+        b.jumpers = [j for j in b.jumpers if (not j.auto) or j.net not in allset]
+        b.touch()
+        try:
+            r2 = AutoRouter(b, self.opt, self.progress, self.cancel)._route(list(names) + blockers, allset)
+        except RoutingCancelled:
+            r2 = None
+        ok = r2 is not None and len(r2.failed_nets) < len(res.failed_nets) and \
+            not (set(r2.failed_nets) & set(blockers))
+        if ok:
+            r2.messages.append("moved %d neighbouring route(s) to make room: %s" % (len(blockers), ", ".join(blockers)))
+            return r2
+        b.traces, b.jumpers = saved
+        b.touch()
+        return res
 
     def _route(self, names: List[str], rip_set: Set[str]) -> RouteResult:
         result = RouteResult()

@@ -310,14 +310,15 @@ class KeepJoints(unittest.TestCase):
 
     def test_the_guard_is_what_keeps_it_joined(self):
         import solotrace.tidy as T
-        orig = T.keeps_joints
+        orig, orig_s = T.keeps_joints, T.straighten_points
         T.keeps_joints = lambda *a, **k: True
+        T.straighten_points = lambda board, t, pts, w, ok: list(pts)      # test the chamfer guard alone
         try:
             b = self._board()
             tidy_trace(b, b.traces[0])
             self.assertGreater(b.unrouted_count(), 0)          # without the guard the pad is cut off
         finally:
-            T.keeps_joints = orig
+            T.keeps_joints, T.straighten_points = orig, orig_s
 
 
 class Dangling(unittest.TestCase):

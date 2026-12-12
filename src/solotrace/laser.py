@@ -60,12 +60,13 @@ class LaserOptions:
     dynamic: bool = True              # M4 (GRBL dynamic power) instead of M3
     overscan: float = 1.0             # mm of zero-power run-in/out in M3 mode
     drill_dots: bool = True           # short burn at every hole centre
-    dot_dia: float = 0.3
+    dot_dia: float = 0.2              # just big enough to centre a drill (0.3 before 0.12.7)
     rapid: float = 6000.0             # mm/min, only used for the time estimate and G0 hints
     frame_power: float = 1.0          # percent for the frame outline; 0 moves silently
     min_segment: float = 0.03         # shorter burn runs are dropped, mm
     join_gap: float = 0.04            # gaps shorter than this are burned through, mm
     max_lines: int = 40000
+    opts_version: int = 2             # 2: dot_dia default 0.2 (saved 0.3 from older versions is moved to 0.2)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -76,6 +77,10 @@ class LaserOptions:
         for k, v in d.items():
             if hasattr(o, k):
                 setattr(o, k, type(getattr(o, k))(v))
+        if int(d.get("opts_version", 1)) < 2:
+            if abs(o.dot_dia - 0.3) < 1e-9:
+                o.dot_dia = 0.2              # the old default, saved by an older version: use the new one
+            o.opts_version = 2
         return o
 
 
@@ -350,7 +355,9 @@ def generate(board: Board, o: Optional[LaserOptions] = None, title: str = "coppe
         if ip is not None:
             shapes = list(shapes) + list(ip.fat)
             fill = (ip.rect, ip.cut)
-    dots = [(x, y, o.dot_dia / 2.0) for x, y, _d in board.drills()] if o.drill_dots else []
+    # a dot narrower than two scan lines may fall between them and not burn at all
+    dot_r = max(o.dot_dia, 2.0 * o.line_interval) / 2.0
+    dots = [(x, y, dot_r) for x, y, _d in board.drills()] if o.drill_dots else []
     hz = _scan(shapes, W, H, o, dots, fill)
     # preview in design coordinates
     for y, ivs in hz:

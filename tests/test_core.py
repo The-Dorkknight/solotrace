@@ -68,7 +68,7 @@ class Library(unittest.TestCase):
                     shapes.extend((p.name, s) for s in sh)
                 for i, (na, a) in enumerate(shapes):
                     for nb, c in shapes[i + 1:]:
-                        if na != nb:
+                        if na != nb and (na, nb) not in d.ties and (nb, na) not in d.ties:    # tied pads touch on purpose
                             self.assertGreaterEqual(shape_dist(a, c), 0.25, "%s %s pads %s/%s" % (pid, style, na, nb))
 
     def test_deadbug_has_no_hole_and_more_copper(self):

@@ -63,7 +63,7 @@ def page() -> bytes:
 
 def files() -> dict:
     out = {"index.html": page(), "solotrace-py.zip": code_zip()}
-    for f in ("app.js", "style.css", "worker.js", "icon.png"):
+    for f in ("app.js", "schematic.js", "style.css", "worker.js", "icon.png"):
         with open(os.path.join(STATIC, f), "rb") as fh:
             out[f] = fh.read()
     return out

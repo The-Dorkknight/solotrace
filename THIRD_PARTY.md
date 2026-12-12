@@ -18,8 +18,13 @@ The PolyForm Noncommercial licence in `LICENSE.md` covers only the code and docu
 
 - **Gerber RS-274X, Excellon** are open industry formats; SoloTrace writes them from the published format descriptions.
 - **KiCad `.kicad_mod`** footprint files can be imported. Only the text format is read; no KiCad code or library is included. Footprint libraries you import keep the licence they were published under: check it before sharing boards that embed them.
+- **PDF** files are read by SoloTrace's own code, written from the published PDF specification (ISO 32000) and FIPS-197 (AES); no PDF library is included. The mock datasheets in `tests/data/` were made with ReportLab (BSD licence, a build tool only, not shipped with the app); `mock-dmq358-opamp.pdf` embeds a subset of the DejaVu Sans font (Bitstream Vera / DejaVu font licence, which allows embedding). The sizes of the TO-126, TO-220F and TO-251 footprints were read from KiCad's footprint library (CC-BY-SA 4.0 with a footprint exception); only the numbers were used.
 - **G-code for GRBL-style controllers.** The Elegoo Phecda is assumed to behave like a GRBL machine (it is used with LaserGRBL and LightBurn). That is an assumption from public product information, not from a manual for the controller. See [DESIGN_NOTES.md](DESIGN_NOTES.md).
 
 ## Research
 
 The ideas behind the router (A* maze routing, rip-up and reroute, PathFinder negotiated congestion, topological routing, planarisation) are described in the research notes with links: [docs/research/pcb-app-research-and-plan.md](docs/research/pcb-app-research-and-plan.md). No code from Freerouting, KiCad or any other router was used; the router here is written from scratch.
+
+## Schematic symbols (0.12.0)
+
+The schematic symbols in `src/solotrace/symbols.py` are drawn from scratch as lines, polygons and circles on SoloTrace's own grid; no symbol library or file from another program was copied. The IEC-style (box resistor) and US-style (zig-zag resistor) shapes are the long-standing conventions of schematic drawing, not a copy of any one program's drawings.

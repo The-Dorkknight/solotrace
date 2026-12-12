@@ -22,6 +22,17 @@
     <div class="menu" data-menu="export">Export</div>
     <div class="menu" data-menu="help">Help</div>
   </div>
+  <div id="views">
+    <button class="view active" data-view="layout" title="The board: parts, traces, jumpers">Layout</button>
+    <button class="view" data-view="schematic" title="The sketch: draw what connects to what; it edits the same connection list">Schematic</button>
+  </div>
+  <div id="sch-tools" hidden>
+    <button class="stool active" data-stool="select" title="Select (S): click things, drag symbols">Select</button>
+    <button class="stool" data-stool="wire" title="Wire (W): click a pin, corners, then another pin">Wire</button>
+    <button class="stool" data-stool="label" title="Label (L): name a net">Label</button>
+    <button class="stool" data-stool="power" title="Power (P): GND, 5V, 3V3 ... flags">Power</button>
+    <button class="stool" data-stool="nc" title="No-connect (X): a pin left open on purpose">No-connect</button>
+  </div>
   <div id="tools">
     <button class="tool" data-tool="select" title="Select (S): click things, drag parts and trace sections">Select</button>
     <button class="tool" data-tool="place" title="Place (P): pick a part on the left, click on the board">Place</button>
@@ -64,12 +75,16 @@
     <div id="left-btns">
       <button id="btn-newfp" class="small" title="Make your own footprint (saved under My parts)">New footprint...</button>
       <button id="btn-coil" class="small" title="Design a PCB coil from its size and inductance or turns">PCB coil generator...</button>
+      <button id="btn-datasheet" class="small" title="Read a datasheet PDF: guess the package and the pin names">Part from datasheet PDF...</button>
     </div>
   </div>
   <div id="split-left" class="vsplit" title="Drag to make the parts panel wider or narrower (double-click to reset)"></div>
 
   <div id="centre">
     <canvas id="board"></canvas>
+    <canvas id="sch" tabindex="0" hidden></canvas>
+    <input id="sch-input" type="text" list="sch-nets" placeholder="net name, Enter" autocomplete="off" hidden>
+    <datalist id="sch-nets"></datalist>
     <div id="hovernet"></div>
   </div>
 
@@ -98,7 +113,9 @@
 <input type="file" id="file-open" accept=".solotrace,.json" hidden>
 <input type="file" id="file-netlist" accept=".txt,.net" hidden>
 <input type="file" id="file-kicad" accept=".kicad_mod" hidden>
+<input type="file" id="file-pdf" accept=".pdf,application/pdf" hidden>
 
 <script src="/static/app.js"></script>
+<script src="/static/schematic.js"></script>
 </body>
 </html>

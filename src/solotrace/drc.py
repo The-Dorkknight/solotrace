@@ -206,9 +206,9 @@ def body_on_traces(board: Board, ref: str) -> List[Issue]:
 
 def after_part_edit(board: Board, ref: str, what: str = "Moved") -> Tuple[List[Issue], str]:
     """What to tell the person right after a part is moved, turned, mirrored or placed: the problems
-    it caused (to mark in red) and one status line. Traces never follow a part, so the two things that
-    go wrong are copper of another net now too close (an error) and trace ends left hanging where the
-    pads used to be (a warning)."""
+    it caused (to mark in red) and one status line. Traces follow the part (0.12.1), so what can still
+    go wrong is copper of another net now too close (an error) and, if a trace could not follow,
+    trace ends left hanging where the pads used to be (a warning)."""
     issues = [i for i in run_drc(board, check_unrouted=False)
               if i.kind in ("clearance", "dangling", "body", "edge")]
     near = part_collisions(board, ref)

@@ -427,11 +427,12 @@ class Window(unittest.TestCase):
         a = self.app
         a.load_board(demos.flasher_555())
         self.pump(3)
-        with mock.patch("solotrace.app.messagebox.askyesno", return_value=True):
+        styles = {r: pl.style for r, pl in a.board.parts.items()}
+        with mock.patch("solotrace.app.messagebox.askyesno", side_effect=AssertionError("no deadbug question")):
             a.island_var.set(True)
             a._toggle_islands()
         self.assertTrue(a.board.settings.island_mode)
-        self.assertTrue(all(pl.style == "dead" for pl in a.board.parts.values()))
+        self.assertEqual(styles, {r: pl.style for r, pl in a.board.parts.items()})      # pads keep their holes
         self.assertIn("ground fill on GND", a.status_var.get())
         a.island_dialog()
         self.pump(5)
@@ -617,6 +618,32 @@ class Window(unittest.TestCase):
         self.wait_job()
         self.assertEqual(a.board.unrouted_count(), 0)
 
+
+    def test_part_from_datasheet_dialog(self):
+        import os
+        import tempfile
+        from solotrace import library
+        old = library.user_part_dir
+        tmp = tempfile.mkdtemp()
+        library.user_part_dir = lambda: os.path.join(tmp, "parts")
+        try:
+            pdf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "mock-dmb139-transistor.pdf")
+            self.app.datasheet_dialog(pdf)
+            self.pump()
+            dlg = self.app.ds_dlg
+            self.assertEqual(dlg.key(), "TO126_3")
+            self.assertEqual(dlg.v["labels"].get(), "E C B")
+            self.assertEqual(dlg.v["name"].get(), "DMB139")
+            dlg.fp.current(dlg.keys.index("TO220F_3"))
+            dlg.relabel()
+            self.assertEqual(dlg.v["labels"].get(), "E C B")
+            dlg.save()
+            self.pump()
+            pid = self.app.armed
+            self.assertTrue(pid.startswith("DS_DMB139_TO220F_3"), pid)
+            self.assertEqual(self.app.lib[pid].labels, {"1": "E", "2": "C", "3": "B"})
+        finally:
+            library.user_part_dir = old
 
 if __name__ == "__main__":
     unittest.main()

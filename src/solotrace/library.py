@@ -178,6 +178,17 @@ def to247() -> PartDef:
                    (-2.2, -1.8, 13.1, 3.4))
 
 
+def flat_power(pid: str, name: str, pitch: float, pw: float, ph: float, drill: float,
+               x0: float, x1: float, y_front: float, y_back: float, y_tab: float, note: str) -> PartDef:
+    """A small flat 3-lead power package standing upright (TO-126, TO-220F, TO-251 / IPAK). Sizes from the
+    KiCad ``Package_TO_SOT_THT`` vertical footprints (their Y flipped: the back / tab is +Y here, as for TO-220)."""
+    pads = [PadDef(str(k + 1), pitch * k, 0.0, "rect" if k == 0 else "oval", pw, ph, drill) for k in range(3)]
+    out = [_rect_outline(x0, y_front, x1, y_back), ("line", x0, y_tab, x1, y_tab)]
+    return PartDef(pid, name, "Power semiconductors", "Q", pads, out, (x0, y_front, x1, y_back),
+                   note="Pins 1-2-3 left to right viewed from the printed face, pin 1 square, standing upright with "
+                        "the back (metal or tab side) away from you. " + note)
+
+
 def wire_link(pitch: float) -> PartDef:
     pads = [PadDef("1", 0.0, 0.0, "round", 2.0, 2.0, 1.0), PadDef("2", pitch, 0.0, "round", 2.0, 2.0, 1.0)]
     return PartDef("LINK_%g" % pitch, "Wire link %g mm" % pitch, "Board", "W", pads,
@@ -229,6 +240,47 @@ def hole_strip(n: int, lead_in: bool = False) -> PartDef:
         note += (" The bar starts 0.3 mm past the pad of the module in front of it, so the module's pad and the bar are "
                  "touching copper: no wire needed between them.")
     return PartDef(pid, name, "Board", "TP", [pad], [_rect_outline(*court)], court, kind="strip", note=note)
+
+
+SJ_PAD_W = 1.6        # solder-jumper pad, along the row
+SJ_PAD_H = 2.0
+SJ_GAP = 0.4          # open gap between pads: a little over the default 0.3 mm clearance
+SJ_NECK = 0.3         # width of the thin copper neck of a default-closed jumper
+
+
+def solder_jumper(n: int, closed: tuple) -> PartDef:
+    """A solder jumper: ``n`` (2 or 3) flat copper pads in a row, 0.4 mm apart, no holes.
+
+    Each pair in ``closed`` (pad numbers, e.g. ``(1, 2)``) is joined by a thin copper neck
+    (cut it with a knife to open it); every other neighbouring pair is an open gap that you bridge
+    with a blob of solder. A closed pair is one net from the moment the part is placed.
+    Like the pads on Adafruit boards: default OPEN, default CLOSED, and the 3-pad 'pick one side'.
+    """
+    pitch = SJ_PAD_W + SJ_GAP
+    pads = [PadDef(str(k + 1), round(k * pitch, 4), 0.0, "rect", SJ_PAD_W, SJ_PAD_H, 0.0, 0.25) for k in range(n)]
+    strokes = [(str(a), ((round((a - 1) * pitch, 4), 0.0), (round((b - 1) * pitch, 4), 0.0)), SJ_NECK) for a, b in closed]
+    ties = [(str(a), str(b)) for a, b in closed]
+    x0, x1 = -SJ_PAD_W / 2.0 - 0.3, (n - 1) * pitch + SJ_PAD_W / 2.0 + 0.3
+    court = (x0, -SJ_PAD_H / 2.0 - 0.3, x1, SJ_PAD_H / 2.0 + 0.3)
+    state = {(): "OPEN", ((1, 2),): "12", ((2, 3),): "23", ((1, 2), (2, 3)): "CLOSED"}[tuple(closed)]
+    if n == 2 and closed:
+        state = "CLOSED"
+    pid = "SJ%d_%s" % (n, state)
+    if n == 2:
+        name = ("Solder jumper, 2 pads, default CLOSED (cut the thin neck to open)" if closed else
+                "Solder jumper, 2 pads, default OPEN (bridge with solder)")
+    else:
+        name = {"OPEN": "Solder jumper, 3 pads, all OPEN (bridge with solder)",
+                "12": "Solder jumper, 3 pads, pick a side: 1-2 closed, 2-3 open",
+                "23": "Solder jumper, 3 pads, pick a side: 2-3 closed, 1-2 open",
+                "CLOSED": "Solder jumper, 3 pads, all CLOSED (cut a neck to open)"}[state]
+    note = ("Flat copper pads, no holes. An OPEN gap (%.1f mm) is bridged with a blob of solder; a CLOSED pair is joined by "
+            "a thin copper neck (%.1f mm) that you cut through with a hobby knife to open it. A closed pair is one net "
+            "from the moment you place it, so the router treats it as already connected. Not in the parts list (BOM). "
+            "To change a placed jumper between open and closed, delete it and place the other one (changing it in place "
+            "could not undo a net it has already joined)." % (SJ_GAP, SJ_NECK))
+    return PartDef(pid, name, "Board", "SJ", pads, [_rect_outline(*court)], court, kind="strip", note=note,
+                   strokes=strokes, ties=ties)
 
 
 def mount_hole(dia: float, ring: float) -> PartDef:
@@ -597,6 +649,37 @@ def _build_modules(add) -> None:
                "The small 3.3 V module without a level shifter, header on the left short edge: 3V3 CS MOSI CLK MISO "
                "GND from the top. From one footprint author only: check the print on yours.",
                ))
+    # --- stepper driver sticks (Pololu / StepStick 16-pin footprint) ---------------------------
+    stick_board = (-1.27, -19.05, 13.97, 1.27)
+    stick_geom = "2 x 8 at 2.54 mm, rows 12.7 mm apart, board 15.2 x 20.3 mm (the KiCad Pololu_Breakout-16 footprint). "
+
+    def stick(pid, name, left, right, note):
+        add(module(pid, name, "U", [_col(0, 0, left.split()), _col(12.7, -17.78, right.split(), up=True)],
+                   stick_board, stick_geom + note + " Pin 1 (square) is the top left ENABLE / EN pin; the right row "
+                   "runs from the bottom up, so the motor-supply pins sit across from STEP / DIR. Mounting the stick "
+                   "the wrong way round destroys it: check the print on yours."))
+    stick("MOD_STEPPER_A4988", "Stepper driver stick A4988 (Pololu / StepStick)",
+          "ENABLE MS1 MS2 MS3 RESET SLEEP STEP DIR", "VMOT GND 2B 2A 1A 1B VDD GND",
+          "Pin names from the A4988 pin list (Wokwi part reference); the row/pin geometry from KiCad. "
+          "A big electrolytic across VMOT and GND, close to the stick, is the usual advice (see the module's datasheet).")
+    stick("MOD_STEPPER_DRV8825", "Stepper driver stick DRV8825 (Pololu / StepStick)",
+          "ENABLE M0 M1 M2 RESET SLEEP STEP DIR", "VMOT GND B2 B1 A1 A2 FAULT GND",
+          "Same footprint as the A4988, with M0 / M1 / M2 for microstepping and FAULT where the A4988 has VDD. "
+          "The pin names are the usual published order but could not be checked against a text source here, so "
+          "compare them with the print on your module (Pin labels lets you retype them).")
+    stick("MOD_STEPPER_TMC2209", "Stepper driver stick TMC2209 / TMC2208 (BigTreeTech order)",
+          "EN MS1 MS2 PDN PDN2 CLK STEP DIR", "VM GND A2 A1 B1 B2 VIO GND",
+          "Pin order from BigTreeTech's TMC2209 page (their two PDN / UART pins are both listed as PDN, called "
+          "PDN and PDN2 here). The TMC2208 stick has the same shape, but its pin names were not checked: read "
+          "the print on yours. Other makers (FYSETC, Watterott) print different names for the same places, "
+          "so only the places are certain, not the names. VIO is the logic supply (3.3 V or 5 V).")
+    stick("MOD_STEPPER_SPI", "Stepper driver stick, SPI type (TMC2130 / TMC5160 / TMC2160 etc.), generic",
+          "EN P2 P3 P4 P5 P6 STEP DIR", "VM GND P11 P12 P13 P14 VIO GND",
+          "The generic shape for the sticks with SPI / configuration pins. The positions of EN, STEP, DIR, "
+          "VM, VIO and the two GND pins are the same on the other sticks above; the pin names in between "
+          "differ from maker to maker and between versions, and no text source gave the physical order, so "
+          "they are numbered P2 to P6 and P11 to P14 here. Use Pin labels to type the names printed on your "
+          "module (for the TMC2130: CFG, SDI, SCK, CS, SDO and the motor outputs).")
 
 
 def _build() -> Dict[str, PartDef]:
@@ -654,6 +737,18 @@ def _build() -> Dict[str, PartDef]:
     add(to220(3))
     add(to220(3, True))
     add(to247())
+    add(flat_power("TO126_3", "TO-126 / SOT-32 3-pin (small flat, e.g. BD139)", 2.54, 1.8, 1.8, 1.0,
+                   -1.46, 6.54, -1.25, 2.0, 0.0,
+                   "Body 8 x 3.25 mm. KiCad's TO-126-3_Vertical uses 2.54 mm between pins; makers' drawings "
+                   "differ a little, so check yours. BD135 to BD140 are usually E C B (Pin labels)."))
+    add(flat_power("TO220F_3", "TO-220F / FullPAK 3-pin (all plastic, insulated tab)", 2.54, 1.905, 2.0, 1.2,
+                   -2.59, 7.67, -1.6525, 3.0475, 0.5275,
+                   "Body 10.26 x 4.7 mm (KiCad TO-220F-3_Vertical). The same pins as a TO-220; the plastic back "
+                   "needs no insulating washer."))
+    add(flat_power("TO251_3", "TO-251 / IPAK 3-pin (small flat, 2.29 mm pitch)", 2.29, 1.7175, 1.8, 1.1,
+                   -1.0, 5.58, -1.03, 1.27, 0.77,
+                   "Body 6.58 x 2.3 mm (KiCad TO-251-3_Vertical, IPAK). The leaded version of the DPAK; MOSFETs "
+                   "are usually G D S."))
     # DIP
     for n in (4, 6, 8, 14, 16, 18, 20, 24):
         add(dip(n, 7.62))
@@ -707,6 +802,12 @@ def _build() -> Dict[str, PartDef]:
     from .antennas import all_parts as _antennas
     for _p in _antennas().values():
         add(_p)
+    add(solder_jumper(2, ()))
+    add(solder_jumper(2, ((1, 2),)))
+    add(solder_jumper(3, ()))
+    add(solder_jumper(3, ((1, 2),)))
+    add(solder_jumper(3, ((2, 3),)))
+    add(solder_jumper(3, ((1, 2), (2, 3))))
     add(single_pad("PAD_2.5", "Solder pad 2.5 mm with hole", "TP", 2.5, 2.5, 1.0, "round"))
     add(single_pad("SURF_3", "Surface pad 3 mm (no hole)", "TP", 3.0, 3.0, 0.0, "round"))
     add(single_pad("SURF_6x3", "Surface pad 6 x 3 mm (no hole)", "TP", 6.0, 3.0, 0.0, "oval"))
@@ -725,13 +826,16 @@ SMD_GROUP = "SMD"
 FORM_GROUPS = ["Chips (DIP)", "Transistors & regulators", "Resistors, diodes & inductors", "Capacitors",
                "LEDs", "Pots, switches & crystals", "Connectors", MODULE_GROUP, "Board bits", SMD_GROUP, "My parts"]
 MODULE_SUBS = ["ESP32-C3 / S3 mini (postage stamp)", "ESP32 dev boards", "ESP8266", "RP2040", "Arduino",
-               "OLED displays", "SD card"]
+               "OLED displays", "SD card", "Stepper drivers"]
 SMD_SUBS = ["Chips (R, C, L)", "Diodes", "Transistors (SOT)", "Power (DPAK, D2PAK)", "ICs (SOIC)",
             "Tantalum caps", "Electrolytic caps", "Inductors"]
 
 
 _FF_TABLE = [("DIP", "_W", "Chips (DIP)", "Wide (15.24 mm rows)"), ("DIP", "", "Chips (DIP)", "Narrow (7.62 mm rows)"),
              ("TO92", "", "Transistors & regulators", "TO-92 (small plastic)"),
+             ("TO126", "", "Transistors & regulators", "Small flat power (TO-126, IPAK, full-pack)"),
+             ("TO220F", "", "Transistors & regulators", "Small flat power (TO-126, IPAK, full-pack)"),
+             ("TO251", "", "Transistors & regulators", "Small flat power (TO-126, IPAK, full-pack)"),
              ("TO220", "", "Transistors & regulators", "TO-220 (power, regulators)"),
              ("TO247", "", "Transistors & regulators", "TO-247 / TO-3P (big power)"),
              ("R_V_", "", "Resistors, diodes & inductors", "Resistors standing"),
@@ -746,7 +850,7 @@ _FF_TABLE = [("DIP", "_W", "Chips (DIP)", "Wide (15.24 mm rows)"), ("DIP", "", "
              ("SW", "", "Pots, switches & crystals", "Switches"), ("XTAL", "", "Pots, switches & crystals", "Crystals"),
              ("HDR", "", "Connectors", "Pin headers"), ("TERM", "", "Connectors", "Screw terminals"),
              ("JSTXH", "", "Connectors", "JST-XH"), ("LINK", "", "Board bits", "Wire links"),
-             ("HOLE", "", "Board bits", "Mounting holes"), ("ANT_", "", "Board bits", "Antennas and keep-outs"), ("BRK_STRIP", "", "Board bits", "Hole strips (breakout)"), ("PAD", "", "Board bits", "Pads"),
+             ("HOLE", "", "Board bits", "Mounting holes"), ("ANT_", "", "Board bits", "Antennas and keep-outs"), ("BRK_STRIP", "", "Board bits", "Hole strips (breakout)"), ("SJ", "", "Board bits", "Solder jumpers"), ("PAD", "", "Board bits", "Pads"),
              ("SURF", "", "Board bits", "Pads"),
              ("SMD_CHIP", "", SMD_GROUP, "Chips (R, C, L)"), ("SMD_D", "", SMD_GROUP, "Diodes"),
              ("SMD_SOT", "", SMD_GROUP, "Transistors (SOT)"), ("SMD_TO", "", SMD_GROUP, "Power (DPAK, D2PAK)"),
@@ -761,11 +865,12 @@ _FF_TABLE = [("DIP", "_W", "Chips (DIP)", "Wide (15.24 mm rows)"), ("DIP", "", "
              ("MOD_ESP01", "", MODULE_GROUP, "ESP8266"),
              ("MOD_RP2040", "", MODULE_GROUP, "RP2040"), ("MOD_PICO", "", MODULE_GROUP, "RP2040"),
              ("MOD_ARDUINO", "", MODULE_GROUP, "Arduino"), ("MOD_PRO_", "", MODULE_GROUP, "Arduino"),
-             ("MOD_OLED", "", MODULE_GROUP, "OLED displays"), ("MOD_MICROSD", "", MODULE_GROUP, "SD card")]
-SUB_ORDER = ["Narrow (7.62 mm rows)", "Wide (15.24 mm rows)", "TO-92 (small plastic)", "TO-220 (power, regulators)",
+             ("MOD_OLED", "", MODULE_GROUP, "OLED displays"), ("MOD_MICROSD", "", MODULE_GROUP, "SD card"),
+             ("MOD_STEPPER", "", MODULE_GROUP, "Stepper drivers")]
+SUB_ORDER = ["Narrow (7.62 mm rows)", "Wide (15.24 mm rows)", "TO-92 (small plastic)", "TO-220 (power, regulators)", "Small flat power (TO-126, IPAK, full-pack)",
              "TO-247 / TO-3P (big power)", "Resistors lying flat", "Resistors standing", "Diodes lying flat",
              "Diodes standing", "Inductors", "Ceramic disc", "Film / box", "Electrolytic", "Pots & trimmers",
-             "Switches", "Crystals", "Pin headers", "Screw terminals", "JST-XH", "Wire links", "Mounting holes", "Pads"] \
+             "Switches", "Crystals", "Pin headers", "Screw terminals", "JST-XH", "Wire links", "Mounting holes", "Solder jumpers", "Pads"] \
     + SMD_SUBS + MODULE_SUBS
 
 
@@ -931,6 +1036,9 @@ PINOUTS = {
     "TO220_3": _TO220_3,
     "TO220_3_HS": _TO220_3,
     "TO220_2": [("Diode, K A", "K A"), ("Diode, A K", "A K")],
+    "TO126_3": [("Transistor BD135-BD140 style, E C B", "E C B")] + _TO220_3,
+    "TO220F_3": _TO220_3,
+    "TO251_3": [("MOSFET, G D S", "G D S"), ("Regulator, IN GND OUT", "IN GND OUT"), ("Transistor, B C E", "B C E")],
     "TO247": [("MOSFET, G D S", "G D S"), ("IGBT, G C E", "G C E"), ("Power transistor, B C E", "B C E")],
     "DIP4_N": [("Optocoupler, A K E C", "A K E C")],
     "DIP6_N": [("Optocoupler with base pin, A K NC E C B", "A K NC E C B"),
@@ -960,6 +1068,9 @@ _POT = [("End, wiper, end (1 W 3)", "1 W 3"), ("CCW W CW", "CCW W CW")]
 def default_pin_labels(part: PartDef) -> Dict[str, str]:
     """Labels that are true for every part of that shape (polarity of diodes, LEDs, electrolytics)."""
     pid = part.id
+    if part.labels:
+        names = {p.name for p in part.pads}
+        return {k: v for k, v in part.labels.items() if k in names and v and v != "."}
     if pid.startswith(("D_", "LED")) and len(part.pads) == 2:
         return {part.pads[0].name: "K", part.pads[1].name: "A"}
     if pid.startswith(("C_ELEC", "SMD_CELEC", "SMD_TANT")) and len(part.pads) == 2:
@@ -994,6 +1105,8 @@ def pinout_presets(part: PartDef) -> List[tuple]:
         raw = [("As printed on the module", " ".join(MODULE_LABELS[pid]))]
         if pid.startswith("MOD_OLED") and n == 4:
             raw.append(("VCC GND SCL SDA (some sellers swap them)", "VCC GND SCL SDA"))
+    if part.labels:
+        raw = [("From the datasheet", " ".join(part.labels.get(p.name, ".") or "." for p in part.pads))] + raw
     out = []
     for name, labels in raw:
         toks = labels.split()

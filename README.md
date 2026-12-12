@@ -1,6 +1,6 @@
 # SoloTrace
 
-**WORK IN PROGRESS: MANY FEATURES MAY BE BROKEN** · version `0.10.1-wip` · source-available, non-commercial
+**WORK IN PROGRESS: MANY FEATURES MAY BE BROKEN** · version `0.12.7-wip` · source-available, non-commercial
 
 An easy PCB designer for **single-sided, through-hole, quick-prototype boards**. A small library of real full-size parts, traces up to 10 mm wide set with a slider, **every corner chamfered** (no pure 90° traces), an autorouter that avoids the "tangled string" look, and output for printing (toner transfer), Gerber fabs and a **gantry diode laser (Elegoo Phecda) with a negative option and adjustable trace gap**.
 
@@ -28,7 +28,7 @@ An easy PCB designer for **single-sided, through-hole, quick-prototype boards**.
 | Board > Keep traces out from under parts | Works on the test boards; can add jumpers on cramped boards |
 | Pin labels (B C E, G D S, K A, IN GND OUT, optocoupler and DIP layouts) and part values on the board | Works; layouts are the common ones for each shape, **check your datasheet** |
 | Dragging a trace section sideways (neighbours follow, 45° rules kept) | Works in tests; lightly tested by hand |
-| 90 through-hole parts (plus 11 hole strips for breakouts and 15 antenna and keep-out parts) in a form-factor tree with a live preview, footprint wizard, KiCad `.kicad_mod` import | Works; some parts excluded on purpose (see below) |
+| 93 through-hole parts (plus 11 hole strips for breakouts and 15 antenna and keep-out parts) in a form-factor tree with a live preview, footprint wizard, KiCad `.kicad_mod` import | Works; some parts excluded on purpose (see below) |
 | Trace width slider 0.4–10 mm (segment, trace or net) + current readout + "fits up to" hint | Works |
 | Wide traces leave pads straight and end on the pad centre (auto-tidy) | Works on the test boards; may leave a trace as it was when the tidy shape does not fit |
 | Deadbug (surface-solder, no-drill) pads, per part or per pad | Works |
@@ -37,9 +37,12 @@ An easy PCB designer for **single-sided, through-hole, quick-prototype boards**.
 | Thermal reliefs on ground pads (ring + spokes, sized by hand or for a current; heavy / solid per part) | Works in tests and the examples; new in 0.5.0, **never soldered yet** |
 | Back-side ground plane for a double-clad board: vias (Via tool), clearance holes, stitching grid, top-copper Gerber, back prints and laser job, countersink list | Works in tests and the examples; new in 0.5.0, **never built yet** |
 | SMD parts (the big **SMD parts / Through-hole parts** button swaps the list): 41 common SMD footprints on the copper side (0603 to 2512, SOT-23/223, DPAK, D2PAK, SOIC, SMA/SMB/SMC, tantalum, electrolytic) | Pad sizes from makers' drawings, checked for 0.3 mm gaps; not yet soldered on a real board |
-| **Modules & displays** (new in 0.7.0): 23 microcontroller boards, OLEDs and SD card modules on 2.54 mm headers, pins already labelled, through-hole or deadbug | Pin orders, row spacings and sizes from makers' KiCad/Eagle files and datasheets; a few are single-source (each part's note says which); none plugged into a real etched board yet |
+| **Modules & displays** (new in 0.7.0): 27 microcontroller boards, OLEDs, SD card modules and stepper driver sticks on 2.54 mm headers, pins already labelled, through-hole or deadbug | Pin orders, row spacings and sizes from makers' KiCad/Eagle files and datasheets; a few are single-source (each part's note says which); none plugged into a real etched board yet |
 | **Green lock circle when wiring** (new in 0.9.0): with the Wire tool, a solid green circle jumps onto the pin the click would land on, so you can see before you click that the wire will connect; a grey dashed ring means it is the pin you started from | Both UIs; tested (the pin lock, the hover reply, the radius at different zooms); **not yet used by a person** |
 | **PCB antennas with keep-outs** (new in 0.10.0): meander monopoles for 315 / 433.92 / 868 / 915 / 2450 MHz, wire whips and bare keep-out boxes; copper, fill and plane stay out of the box | Formula starting points (quarter wave on FR4, +10 % to trim); tests and examples only, **never etched or measured** |
+| **Schematic tab** (new in 0.12.0, web UI; **off by default since 0.12.1**: *Board > Show the Schematic tab* turns it on): draw the circuit with symbols, wires, net labels and power flags; what you draw **is** the board's connection list (a wire joins pins, deleting it splits them, a label names the net). **Place and route from sketch** puts the parts on the board and routes it | Works in tests (720 random edits keep the drawing and the board's nets equal), in Chromium and inside the in-browser version; **nobody has drawn a real project in it yet**. Layout-side changes are shown as dashed lines, not drawn for you (see Known limitations) |
+| **Part from a datasheet PDF** (new in 0.11.0): pick a datasheet, it guesses the package (PDIP-8, SOIC-16, TO-220, TO-126...) and reads the pin names from the pin table and the package sketch, you check and save | Tested on mock datasheets made in the usual layouts and on 49 general PDFs; **not yet tried on real makers' datasheets** (none could be downloaded on the build machine); pictures (scanned datasheets) cannot be read |
+| **Small flat power packages** (new in 0.11.0): TO-126 / SOT-32 (BD139 style), TO-220F full-pack, TO-251 / IPAK | Sizes from the KiCad library footprints; not yet soldered |
 | **PCB coil generator** (new in 0.10.0): outer size plus inductance wanted (finds the turns) or plus turns wanted (works out the inductance) | Estimate by a straight-bar method, within 3 % of the Mohan et al. formula on three test coils; **never measured** |
 | **Breakout boards** (new in 0.9.0): three ready-made boards (XIAO ESP32-S3/C3, ESP32-C3 SuperMini, ESP32-S3-Zero) with a hole strip on every pin (4 extra holes, through-hole and deadbug in one), three power rails (3V3, GND, 5V) and a 2-pin screw terminal or header for power in | Routed with no jumpers, DRC clean, Gerber and laser files in `examples/`; **never etched or built** |
 | **Mirror** a part (Shift+M) to mount it under the board, shown with a pink dashed frame and a MIRRORED tag | New in 0.7.0; tested in both UIs |
@@ -104,6 +107,8 @@ The first time it starts it shows a safety and work-in-progress notice; tick the
 
 1. **File > Open example > 555 LED flasher** (or **File > New board** and set a size).
 2. **Place parts:** pick from *Favourites & recent* at the top of the parts panel, or open a group in the parts panel on the left (the little arrows show the sub-types, such as *Resistors standing*), pick a part, check the drawing under the list, then click on the board. Or type in the search box (`dip 8`, `to-220`, `standing`). `R` or Shift + click turns the part, `Esc` stops placing. Star parts you use a lot with the button under the preview.
+**Resize the board by dragging** (web UI, since 0.12.7): with the Select tool, small squares sit on the board's edges and corners; drag one and a dashed outline shows the new size. Moving the left or bottom edge shifts every part, trace, jumper, island and via with it so the board's corner stays at 0, 0; nothing is re-routed. Anything that ends up outside the board is not removed. The size stays between 10 and 400 mm; *Board > Board size and rules...* still sets it by number. The desktop window has no drag handles yet.
+
 3. **Wire:** press `W`, click one pin, then another (or drag from pin to pin). A **green circle** snaps onto the pin the click would hit (the lock reaches about 14 screen pixels beyond the pad edge, never less than 1.4 mm or more than 3 mm on the board), so you do not have to line the cursor up exactly. A yellow rubber-band line shows the connection. Hold **Shift** for a **rigid wire** (see below). Click a rubber-band line to name its net or give it a class (Signal 0.8 mm, Power 2 mm, High current 5 mm; change them in Board > Board size and rules).
 4. **Auto-place, then Auto-route** (toolbar). A progress bar with **Cancel** shows while it works. Routes use 0°, 45° and 90° moves, and a 90° turn is always built as two 45° turns (a chamfer). If a trace can't get through, a **wire-link jumper** (blue dashed) is added on the component side.
 5. **Label:** select a part and type its *Value / type* (NE555, BC547, 10k...), and pick its *Pin labels* (B C E, G D S, IN GND OUT...).
@@ -113,6 +118,42 @@ The first time it starts it shows a safety and work-in-progress notice; tick the
 **Quick and dirty RF (Manhattan / deadbug):** *File > Open example > Manhattan RF amplifier (copper islands)*. Press `I` and click to drop copper islands, sit the parts' pins on them, and tick *Board > Ground fill*. No traces needed.
 
 [![Ratsnest before routing](docs/images/gui-ratsnest.webp)](docs/images/gui-ratsnest.webp)
+
+## Schematic tab: draw it, then Place and route from sketch (new in 0.12.0)
+
+**This tab is switched off by default** (since 0.12.1): for a quick and dirty board it is faster to place parts and use the Wire tool. To use it, tick **Board > Show the Schematic tab**; the choice is remembered ([where the switch is](docs/images/web-ui-board-menu.webp)). Opening the *Sketch: 555 LED flasher* example switches it on for you. A drawing that is already in a file is kept and saved whether the tab is shown or not.
+
+The **Layout | Schematic** tabs at the top switch between the board and a sketch of the circuit (web UI and the in-browser version; the desktop window shows only the layout, and keeps the sketch when it saves). **The sketch and the board share one connection list**: drawing a wire between two pins joins them on the board, deleting the last wire between them splits them again, a label gives the net its name. There is no "update the layout" button to forget.
+
+1. Open **File > Open example > Sketch: 555 LED flasher**, or press **Schematic** on any board (every part gets a symbol; connections that exist only on the board show as dashed yellow lines, and *Draw them as net labels* draws them).
+2. **Place:** pick a part in the list on the left and click the sheet. `R` turns it, `M` mirrors it, `Esc` stops. New parts wait beside the board ("not on the board yet").
+3. **Wire** (`W`): click a pin, click corners, click another pin to finish (double-click or `Enter` also finish, `Backspace` removes the last point, `Esc` cancels). The wire ends at the green lock circle on a pin; ending on the middle of another wire joins it, **crossing wires do not join**.
+4. **Label** (`L`) names a net on a pin or wire: every label with the same name is one net, wherever it sits. **Power** (`P`) is the same with a supply or ground symbol (GND, 5V, 3V3, VCC...). **No-connect** (`X`) marks a pin left open on purpose.
+5. **Select** (`S`): click a symbol, wire or label; drag a symbol to move it (its wires follow and stay square); double-click a symbol to type its value; *Rotate*, *Mirror*, *Delete* are in the panel. Deleting a symbol deletes the part from the board too. `Ctrl+Z` undoes in both tabs.
+6. **Transistors** get their proper symbol when the part has pin labels `B C E` or `G D S` (pick them in *Pin labels*; the symbol offers PNP / P-channel too). Everything else (chips, modules, connectors, datasheet parts) is a box with its pin names. *Symbols* in the panel switches the resistor between IEC (box) and US (zig-zag).
+7. **Place and route from sketch** (button in the panel): auto-places every part, then auto-routes with jumpers, with the usual progress bar and Cancel, and switches to the Layout tab. It is two Undo steps.
+
+[![The 555 flasher drawn as a schematic; the board's nets come from these wires and labels](docs/images/web-ui-schematic.webp)](docs/images/web-ui-schematic.webp)
+
+[![The board after Place and route from sketch: 8 parts placed, 7 nets routed, no design-rule errors](docs/images/web-ui-sketch-routed.webp)](docs/images/web-ui-sketch-routed.webp)
+
+How the two views are kept equal, the file format and what is not done yet: [docs/research/schematic-plan.md](docs/research/schematic-plan.md). A file that has a schematic opens in 0.11 or older with the sketch dropped (the board is untouched).
+
+## Part from a datasheet PDF (new in 0.11.0)
+
+Click **Part from datasheet PDF...** under the parts list (or *Parts > Part from a datasheet PDF...*) and pick the maker's PDF. SoloTrace reads the text of the PDF on your computer (nothing is uploaded), then:
+
+1. guesses the **package** from names like PDIP-8, DIP14, SOIC-16, SIP-9, TO-220, TO-220F, TO-126, TO-92, TO-247, IPAK, DPAK, SOT-223, SOT-23-5 and offers the matching footprint first (a DIP or single-row size that is not in the parts list is made to measure);
+2. reads the **pin names** from the pin table (a row with a pin number and a name, in either order), from the package sketch (a pin number with a name beside, above or below it) and from lists like *1. Base 2. Collector 3. Emitter*, and turns long words into board labels (Base to B, Ground to GND, Trigger to TRIG);
+3. shows the part name, footprint, labels and what it found (which page, how many places agree) for you to **check and correct** before *Save part and place* puts it under *My parts*, every pin already labelled.
+
+Pick a different footprint in the list and the labels are read again for that pin count. If the PDF covers several packages (a DIP and an SOIC, or a TO-220 and an SOT-223) their pin numbers can differ: check the names against the drawing for the package you have. It works on the text of the PDF only, so a **scanned** datasheet (pictures of pages) gives nothing to read: it says so, and you pick the footprint and type the names. A PDF that needs a password to open is refused; "secured" datasheets that open without one are read. Only the first 40 pages are read. From a terminal: `python3 src/main.py datasheet the-datasheet.pdf [--footprint DIP8_N] [--save]`.
+
+[![Part from a datasheet PDF: the package and the pin names read from a (mock) op-amp datasheet, ready to check](docs/images/web-ui-datasheet.webp)](docs/images/web-ui-datasheet.webp)
+
+[![The saved part placed with its pin names, and the new small flat power packages in the parts list](docs/images/web-ui-datasheet-part.webp)](docs/images/web-ui-datasheet-part.webp)
+
+How it reads a PDF, what it has been tested on and what it cannot do: [docs/research/datasheet-import.md](docs/research/datasheet-import.md).
 
 ## Resizing the panels (new in 0.10.1)
 
@@ -160,12 +201,12 @@ Build your own: *Board bits > Hole strips (breakout)* has strips of 2 to 16 hole
 
 ### Feature by feature
 
-**Library and parts.** 90 through-hole parts plus 11 hole strips, 23 modules and 41 SMD parts, sorted by shape (form factor) rather than by maker code. Each group has an arrow that opens its sub-types:
+**Library and parts.** 93 through-hole parts plus 11 hole strips, 27 modules and 41 SMD parts, sorted by shape (form factor) rather than by maker code. Each group has an arrow that opens its sub-types:
 
 | Group | Sub-types |
 | --- | --- |
 | Chips (DIP) | Narrow (7.62 mm rows) DIP-4 to DIP-28, wide (15.24 mm rows) DIP-28 and DIP-40 |
-| Transistors & regulators | TO-92, TO-220 (2-pin, 3-pin, with heatsink outline), TO-247 / TO-3P |
+| Transistors & regulators | TO-92, TO-220 (2-pin, 3-pin, with heatsink outline), small flat power (TO-126 / SOT-32, TO-251 / IPAK, TO-220F full-pack; new in 0.11.0), TO-247 / TO-3P |
 | Resistors, diodes & inductors | Resistors lying flat (1/4 W to 5 W), **resistors standing (1/4 W at 2.54 and 5.08 mm, 1/2 W and 1 W at 5.08 mm)**, diodes lying flat and standing, axial and radial inductors |
 | Capacitors | Ceramic disc, film / box, electrolytic |
 | LEDs | 3 mm and 5 mm |
@@ -174,7 +215,7 @@ Build your own: *Board bits > Hole strips (breakout)* has strips of 2 to 16 hole
 | Board bits | Wire links, mounting holes, solder and surface pads, **hole strips** (1 x 2 to 1 x 16 holes in one bar of copper, for breakouts) |
 | My parts | Parts you made or imported |
 
-Click a part and a drawing of it (copper, holes, outline, pin numbers, pitch and drill) appears under the list, in the sidebar, with no pop-up. Names say what the part is ("Electrolytic cap, 5 mm pitch"), not an obscure model number. Left out on purpose because their sizes vary too much between makers: relay, USB-B, barrel jack, buzzer, fuse holder, panel pots with lugs, TO-126, bridge rectifiers. Make those with the wizard. Body outlines, the inductor, pot and trimmer layouts, and the standing-part pitches are generic: check them against your real part.
+Click a part and a drawing of it (copper, holes, outline, pin numbers, pitch and drill) appears under the list, in the sidebar, with no pop-up. Names say what the part is ("Electrolytic cap, 5 mm pitch"), not an obscure model number. Left out on purpose because their sizes vary too much between makers: relay, USB-B, barrel jack, buzzer, fuse holder, panel pots with lugs, bridge rectifiers. Make those with the wizard. Body outlines, the inductor, pot and trimmer layouts, and the standing-part pitches are generic: check them against your real part.
 
 **Your own parts.** *Parts > New footprint...* opens the wizard: type a pad table (name, x, y, pad size, drill), or click on the canvas to drop pads, or start from a DIP or header preset, then save. Saved parts live in `~/.solotrace/parts` (*Parts > Open my parts folder*). *Parts > Import KiCad .kicad_mod...* reads the text format of a KiCad footprint (through-hole pads and silkscreen lines only).
 
@@ -194,11 +235,11 @@ An island has no net of its own: it **joins the net of whatever touches it**, a 
 
 **Ground fill (Board > Ground fill).** For quick and dirty RF and fast analogue: the whole board becomes copper, used as ground, and every other net is cut free from it with a gap. Settings are under *Board > Ground fill settings...*:
 
-- **Ground net:** guessed (a net called GND, 0V, VSS, ground... otherwise the net with the most pins), or pick one; the net panel also has *Use this net as the ground fill*. The ground net is joined by the fill, so Auto-route does not route it, and its old automatic traces are removed when you turn the fill on.
+- **Ground net:** guessed (a net called GND, 0V, VSS, ground... otherwise the net with the most pins), or pick one; the net panel also has *Use this net as the ground fill*. The ground net is joined by the fill, so Auto-route does not route it, and its traces already laid are kept (since 0.12.7; before that the automatic ones were removed) when you turn the fill on.
 - **Gap** round everything else (default 0.6 mm, never less than the board's copper-to-copper gap). For laser etching keep it at least 3 to 4 line intervals.
 - **Fatten other nets' copper** by up to this much (default 1 mm): routed traces and pads grow into wide, low-inductance patches, but only where that keeps the gap from other nets, ground copper and the board edge. Copper islands you placed keep their size.
 - **Remove floating fill** (on by default): a piece of fill that no ground pin sits on, boxed in by other nets, is cut away rather than left as floating copper. A ground pin that sits on a piece of fill cut off from the rest gets a yellow rubber band; join it with a trace or a jumper.
-- Turning the fill on offers to make every pad a **deadbug pad**, since such boards are usually built with the parts soldered straight onto the copper.
+- **The fill and deadbug pads are separate choices** (since 0.12.7). Turning the fill on changes nothing about the pads or the traces you have laid, so it works on an ordinary drilled, pre-routed board. *Board > Ground fill (copper pour)...* has a box to make every pad a deadbug pad too, which is off unless you tick it.
 
 The fill is drawn in the editor and is in the Gerber, the PDF/SVG prints and the laser G-code. In negative laser mode the laser then burns only the gaps (much faster); isolation mode burns the same thing on such a board.
 
@@ -234,10 +275,11 @@ Two ways to make the back: (1) **etch or burn it**: *Export > Gerber* gains a to
 | Arduino | Nano, Pro Mini (with or without the FTDI header), Pro Micro |
 | OLED displays | 0.96 inch 128x64 I2C (4 pins), 0.91 inch 128x32 I2C (4 pins), 0.96 inch 128x64 SPI (7 pins) |
 | SD card | the blue 5 V micro SD SPI module (42 x 24 mm) and the small 3.3 V one |
+| Stepper drivers (new in 0.10.2) | A4988, DRV8825, TMC2209 / TMC2208 and a generic SPI-type stick (TMC2130 / 5160...) on the 16-pin Pololu footprint (rows 12.7 mm apart). DRV8825 and TMC2208 names unchecked, SPI-type middle pins numbered: see [docs/research/stepper-sticks.md](docs/research/stepper-sticks.md) |
 
 Every board works both ways: through-hole (solder header pins and plug the module in, or solder it straight down), or **deadbug** (*Pads of this part > Deadbug*): no holes, longer pads, so a castellated "postage stamp" board (XIAO, SuperMini, Zero, Pico) can be soldered flat onto the copper, or header pins bent flat. Each part's note gives the GPIO number behind every pin name and says where the data came from; where the sources were thin or disagreed (the SuperMini's exact position along the board, the ESP32-S3-Zero and RP2040-Zero outlines, the DOIT board outline, the SPI OLED's header position, the SD modules' pin order), the note says so. Some sellers swap VCC and GND on the OLEDs: *Pin labels* has *VCC GND SCL SDA* for those. Always check the print on your module before etching. The research, with a source and a confidence word for every number: [docs/research/mcu-modules.md](docs/research/mcu-modules.md).
 
-**Moving a part after routing.** Traces do not follow a part. When you drag a part over laid copper, every pad and trace it would touch is ringed in red as you move (in the browser the ghost turns red), and when you let go the status bar says how many collisions there are: drag it clear, or right-click it > *Route this part's nets*. The same happens when you turn, nudge, mirror, duplicate or place a part. *Check* also warns when a module mounted under the board and soldered flat would sit on another net's trace.
+**Moving a part after routing.** Traces follow the part (since 0.12.1): when you drag, nudge, turn or mirror a part, the end of every trace and jumper on its pads goes with it and a corner is added where the trace would otherwise slant, so the board stays connected. The copper can still end up too close to something else (or run over a pad of another net), so when you drag a part over laid copper, every pad and trace it would touch is ringed in red as you move (in the browser the ghost turns red), and when you let go the status bar says how many collisions there are: drag it clear, or right-click it > *Route this part's nets*. The same happens when you turn, nudge, mirror, duplicate or place a part. *Check* also warns when a module mounted under the board and soldered flat would sit on another net's trace.
 
 [![Dragging a resistor onto another net's trace: red ghost, red rings and the status line](docs/images/web-ui-collision.webp)](docs/images/web-ui-collision.webp)
 
@@ -253,6 +295,9 @@ Every board works both ways: through-hole (solder header pins and plug the modul
 | TO-92 | E B C, C B E, B C E, D G S, G D S, S G D, small regulator OUT GND IN / IN GND OUT |
 | TO-220 3-pin | power transistor B C E, MOSFET G D S, IGBT G C E, regulator IN GND OUT, adjustable regulator ADJ OUT IN, negative regulator GND IN OUT, triac MT1 MT2 G, dual diode A K A |
 | TO-220 2-pin | diode K A / A K |
+| TO-126 | BD135 to BD140 style E C B, then the TO-220 layouts |
+| TO-220F | the TO-220 layouts |
+| TO-251 / IPAK | MOSFET G D S, regulator IN GND OUT, transistor B C E |
 | TO-247 | G D S, G C E, B C E |
 | DIP-4 / DIP-6 | optocoupler A K E C; optocoupler with base pin; opto-triac |
 | DIP-8 | 555-style timer, dual op-amp, single op-amp, dual optocoupler |
@@ -279,7 +324,7 @@ Or type your own in pin order, separated by spaces (`.` skips a pin). Diodes and
 
 [![Deadbug pads on the DIP-8](docs/images/gui-deadbug.webp)](docs/images/gui-deadbug.webp)
 
-**Auto-place.** Simulated annealing that moves, rotates and swaps unlocked parts to shorten the ratsnest and cut crossings. Tick **Lock** on a part to keep it where it is. *Board > Auto-place algorithm* also offers **Routability** (experimental): the same moves plus an estimate of where copper will not fit (RUDY congestion) and a penalty for pads boxed in by other parts, with VPR's adaptive cooling. In measurements it was **no better** than Annealing (DESIGN_NOTES.md), so Annealing stays the default.
+**Auto-place.** Simulated annealing that moves, rotates and swaps unlocked parts to shorten the ratsnest and cut crossings. Since 0.12.1 it runs four annealing passes from different scatterings, keeps the best, then nudges every part one or two grid steps (and turns it) while that helps; the cost also counts the size of the box round all the parts and charges a little extra for a connection that is neither level nor upright (it would need a kinked trace). Tick **Lock** on a part to keep it where it is. *Board > Auto-place algorithm* also offers **Routability** (experimental): the same moves plus an estimate of where copper will not fit (RUDY congestion) and a penalty for pads boxed in by other parts, with VPR's adaptive cooling. In measurements it was **no better** than Annealing (DESIGN_NOTES.md), so Annealing stays the default.
 
 **Auto-route.** A grid router that remembers its heading, so it prefers straight runs and clean 45° bends instead of staircases, and prefers not to run under part bodies. Three ways to drive it (*Board > Auto-route algorithm*):
 
@@ -322,7 +367,10 @@ Traces you drew by hand are kept by all three. *Board > Remove automatic routes*
 3. **Adjust** (all live-previewed):
    - *Trace adjust* (mm per side): positive grows the copper, negative thins it and widens every gap between traces. Use this to correct for the laser's spot size and your etch.
    - *Gap* (isolation band width) and *Border* (keep paint at the board edge).
-   - *Line interval* (default 0.08 mm; the module's spot is about 0.06–0.13 mm depending on model), *feed* (default 1500 mm/min), *power* (default 70 % of S max), *passes*, *crosshatch* (second pass at 90°), *bidirectional* scanning, *M4 dynamic power* (default) or *M3 with overscan*, and *drill dots* (a tiny burn at every hole centre as a drilling guide).
+   - *Line interval* (default 0.08 mm; the module's spot is about 0.06–0.13 mm depending on model), *feed* (default 1500 mm/min), *power* (default 70 % of S max), *passes*, *crosshatch* (second pass at 90°), *bidirectional* scanning, *M4 dynamic power* (default) or *M3 with overscan*, and *drill dots* (a tiny burn at every hole centre as a drilling guide: 0.2 mm by default, just big enough to centre the drill, never less than two scan lines so it always burns).
+   - **3D-printed resist (VERY EXPERIMENTAL, can wreck your printer).** *Export > 3D-printed resist G-code...* makes G-code for a filament printer that lays one layer of plastic over the copper you want to keep, instead of painting and burning it. The copper-clad board sits on the bed, so the nozzle has to stop *board thickness + layer height + Z offset* above the bed. **If that number is wrong, or your printer's Z zero is not the bare bed, the nozzle is driven into the board and can bend or break the nozzle, strip the hot end, gouge or crack the bed and bend the gantry. It will almost certainly kill your print head and bed unless you know exactly what you are doing with the Z height offset.** Nothing is made until you tick a box saying you have read this, a Z that would put the nozzle into the board is refused, and the G-code starts with the same warning. Before you start, jog the nozzle to the printing height by hand over the real board and check it with a sheet of paper; never run it unattended. How it works: the copper shapes are filled with lines along X, a little narrower than the extrusion width so they fuse; a small gap is left at each hole centre; no skirt, brim or perimeters. Command line: `solotrace export board.solotrace --print-resist out.gcode --i-understand-this-can-wreck-my-printer --board-thickness 1.6 --z-offset 0`. Not run on a real printer, not etched. Unknown: whether the plastic survives the etchant, how clean the edges are (the finest trace and gap is limited by the line width, so expect 0.8 mm or wider), which plastic sticks best to copper and how to take it off afterwards. Every default (205 degC, 60 degC bed, 20 mm/s) is a guess for PLA.
+   - **Solder-jumper pads.** *Board bits > Solder jumpers* has flat copper jumpers with no holes: 2-pad **open** (bridge the 0.4 mm gap with solder), 2-pad **closed** (a thin copper neck joins the pads; cut it with a knife to open it) and 3-pad ones (all open, "pick a side", all closed). A closed pair is one net from the moment you place it. To change a placed one between open and closed, delete it and place the other.
+   - **Filleted pads (teardrops)** are on by default: a copper wedge where each trace meets a pad, so the neck is not undercut by the etchant and the drill has more copper round it. Only added where it keeps the clearance to other nets. *Board > Filleted pads (teardrops)* turns them off.
 4. Click **Save G-code...**. Also use **Frame file...** (traces the board outline at 1 % power so you can line up the paint) and, on first use, **Speed/power test...** and **Trace/gap test...** (a grid of squares and a ladder of fine traces and gaps).
 5. In LaserGRBL or LightBurn: jog the laser to the **lower-left corner of the board as seen from the copper side**, set work zero there, open the file, check the preview, run the frame, then burn. The exporter mirrors X for you because the design view is the component side.
 6. Controller assumptions: GRBL-style, `$30` equal to the S max in the dialog (default 1000) and `$32=1` (laser mode). The Elegoo manual names LaserGRBL and LightBurn but does not say "GRBL"; see [docs/research/phecda-laser-notes.md](docs/research/phecda-laser-notes.md).
@@ -340,7 +388,7 @@ Examples to look at without installing anything: [examples/](examples/) has elev
 | "tkinter is missing" | Only `main.py desktop` needs tkinter; everything else runs in your browser. For the desktop window: `sudo apt install python3-tk` (Linux), reinstall Python with "tcl/tk" ticked (Windows), install Python from python.org (macOS) |
 | The web UI page says the server did not answer | The local server stopped (Ctrl+C in the terminal, the computer slept for a long time, or the page was closed for more than a minute and a half). Double-click the launcher again; an unsaved board is autosaved every 2 minutes (*File > Recover autosave*) |
 | The in-browser version stays on "Downloading Python" | It needs to reach `cdn.jsdelivr.net` once (a firewall, an ad blocker or a school network may block it). Use the download and a launcher instead |
-| A part I moved now sits on a trace | Traces do not follow a part. The red marks and the status bar say which pads collide; drag it clear, or right-click it > *Route this part's nets* |
+| A part I moved now sits on a trace | Its own traces follow it, but they can now run too close to other copper. The red marks and the status bar say which pads collide; drag it clear, or right-click it > *Route this part's nets* |
 | The browser blocks the download when you Save | Allow downloads from `127.0.0.1` in the browser's site settings; the file goes to your downloads folder |
 | macOS says the file is from an unidentified developer | Right-click the `.command` file > Open > Open (first time only) |
 | Window looks cut off | Maximise it or make it larger; the panels were laid out on a 1280 x 800 window |
@@ -361,10 +409,17 @@ Examples to look at without installing anything: [examples/](examples/) has elev
 | Printed pinout is mirrored | Use the **mirrored** PDF for toner transfer; the design view is the component side |
 | Laser burns the wrong place or mirrored | Work zero must be the lower-left of the board as seen from the **copper** side; check the preview in your laser software |
 | Laser power looks wrong | Make `$30` match the S max in the dialog and set `$32=1` |
+| *Part from datasheet PDF* finds no pin names | The PDF may be scanned pictures (it says "almost no text"), or the pin table is laid out in a way it does not know. Pick the footprint and type the names (pin 1 first, `.` for a pin without one); please open an issue with the datasheet's link |
+| *Part from datasheet PDF* says it needs a password | Open the PDF in a viewer, print it to a new PDF (or "Save as" without security) and read that one |
+| Schematic: the board does not match my drawing | After you change connections in the Layout tab, the old wires stay in the sketch. The panel says "N drawn connection(s) are not on the board": *Make the board match the drawing* joins them again, or delete the wires. Connections made in the layout and not drawn show as dashed lines; *Draw them as net labels* draws them |
+| Schematic: two wires that cross are not joined | By design (as in other schematic programs): end a wire on the other wire (or on a pin) to join them; a big dot shows a join |
 | Fab rejects a Gerber | Tell us with an issue and attach the zip; only an independent Python Gerber reader has been used so far |
 
 ## Known limitations
 
+- **0.12.1:** the Schematic tab is off by default (Board menu to switch it on). A transistor whose pinout you have not set is drawn as a transistor with the pad numbers on its legs (pad 1 on the base side, 2 on top, 3 below) which is a placeholder, **not** a claim about the real part: set the pinout (panel > *Pin labels*) to get B C E or G D S. Auto-place got better on the demo boards (see the changelog) but it is still a heuristic: try it twice with different board sizes if the result looks odd. A trace that follows a moved part is not re-checked against other nets: look at the red marks.
+- **0.12.0:** the **Schematic tab** is new and **nobody has drawn a real project in it yet**. Web UI only (the desktop window keeps the sketch but cannot show it). Symbols: resistor, capacitor (plain and polarised), inductor, diode, Zener, LED, fuse, crystal, switch, link, pot, NPN / PNP, N- / P-MOSFET; everything else is a box with its pins in the part's own order (moving pins to other sides, relay and regulator symbols are not done). Changes made in the Layout tab are **not** copied into the drawing: connections show as dashed lines (draw them as net labels in one click), deleted parts disappear, but wires that no longer match the board stay until you fix them (the panel counts them). Net labels with different names on one wire are not reported. No schematic check (open pins, one-pin nets), no export of the sketch (SVG / PNG / PDF) and no KiCad netlist import yet: all planned. Place and route from sketch is only as good as Auto-place and Auto-route are on that board (try a bigger board when nets stay unrouted); a part that exists only in the sketch is parked in columns to the right of the board until then.
+- **0.11.0:** *Part from a datasheet PDF* has only been tested on mock datasheets made for the tests and on general PDFs, **not on real makers' datasheets** (they could not be downloaded on the build machine). It reads text, not pictures; it does not read the package drawing's dimensions (it picks a library footprint by name), does not know packages that are not in the parts list (QFN, TSSOP, TO-220-5...) and takes the first number column of a table that lists several packages. Long pin names are cut to 6 characters. The custom-footprint text editor drops the pin labels of a part it re-saves. The new TO-126, TO-220F and IPAK footprints follow KiCad's; makers' lead spacing differs a little (TO-126 especially): check yours.
 - **0.10.0:** the antennas and the coil have never been etched or measured; their lengths and inductance come from formulas (rules of thumb for the antennas). There are no matching-network parts, no inverted-F, patch, chip or loop antennas, and no module-specific keep-outs (use a keep-out box sized from the datasheet). The custom-footprint text editor drops the strokes, keep-outs and ties of a part it re-saves. The coil's wire between pins 2 and 3 must be insulated and is not drawn on the board.
 - **0.9.0:** the three breakout boards and the hole strips have never been etched, soldered or used with a real module. The green wire-lock circle has been tested by unit tests and scripted browser events, not used by a person. A pad's extra holes (`holes`) are kept in files and built-in parts but are dropped if you edit that footprint in the custom-footprint text editor.
 

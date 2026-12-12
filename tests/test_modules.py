@@ -131,6 +131,26 @@ class Modules(unittest.TestCase):
         presets = [n for n, _l in library.pinout_presets(library.BUILTIN["MOD_OLED096_I2C"])]
         self.assertTrue(any("swap" in n for n in presets))
 
+    def test_stepper_sticks(self):
+        # KiCad Pololu_Breakout-16: rows 12.7 mm apart, 7 x 2.54 mm between first and last pin of a row,
+        # pin 1 top left, 9 bottom right (DIP numbering)
+        for pid in ("MOD_STEPPER_A4988", "MOD_STEPPER_DRV8825", "MOD_STEPPER_TMC2209", "MOD_STEPPER_SPI"):
+            d = library.BUILTIN[pid]
+            pos = {p.name: (p.x, p.y) for p in d.pads}
+            self.assertEqual(len(d.pads), 16, pid)
+            self.assertAlmostEqual(pos["9"][0] - pos["1"][0], 12.7, places=3)
+            self.assertAlmostEqual(pos["1"][1] - pos["8"][1], 17.78, places=3)
+            self.assertAlmostEqual(pos["9"][1], pos["8"][1], places=3)
+            lab = library.default_pin_labels(d)
+            self.assertIn(lab["7"], ("STEP",))
+            self.assertEqual(lab["8"], "DIR")
+            self.assertEqual((lab["16"], lab["10"]), ("GND", "GND"))
+            self.assertEqual(library.form_factor(d), (library.MODULE_GROUP, "Stepper drivers"))
+        a = library.default_pin_labels(library.BUILTIN["MOD_STEPPER_A4988"])
+        self.assertEqual([a[str(k)] for k in range(9, 17)], "VMOT GND 2B 2A 1A 1B VDD GND".split())
+        t = library.default_pin_labels(library.BUILTIN["MOD_STEPPER_TMC2209"])
+        self.assertEqual([t[str(k)] for k in range(1, 9)], "EN MS1 MS2 PDN PDN2 CLK STEP DIR".split())
+
 
 if __name__ == "__main__":
     unittest.main()

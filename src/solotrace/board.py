@@ -21,7 +21,7 @@ from .geom import (Cap, Poly, bbox_gap, chamfer_polyline, dist, max_turn, octago
 from .parts import PartDef, STYLES, body_copper, pad_copper, pad_extra_drills
 
 FORMAT = "solotrace"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2          # 2: optional "schematic" section (older programs ignore it and drop it when they save)
 
 MIN_WIDTH = 0.4
 MAX_WIDTH = 10.0
@@ -57,6 +57,7 @@ class Settings:
     copper_oz: float = 1.0
     temp_rise: float = 10.0
     allow_jumpers: bool = True      # the router may add wire-link jumpers (each net can also say no)
+    fillets: bool = True            # filleted pads (teardrops): copper wedge where a trace meets a pad
     keep_out_under_parts: bool = False   # make the router go round part bodies unless there is no other way
     island_mode: bool = False       # deadbug islands: ground fill over the board, every other net an island
     island_net: str = ""            # ground net for island mode ("" = guess: GND, 0V, VSS..., else the biggest net)
@@ -291,9 +292,50 @@ class Board:
         self.islands: List[Island] = []
         self.vias: List[Via] = []
         self.defs: Dict[str, PartDef] = {}
+        self.schematic: dict = {}          # the drawing of the schematic tab; see schematic.py
         self.rev = 0
         self._cu_cache: Optional[tuple] = None
         self._net_counter = 0
+
+    def grow(self, left: float = 0.0, bottom: float = 0.0, right: float = 0.0, top: float = 0.0) -> bool:
+        """Move the board's edges outwards by these many mm (negative: inwards). Moving the left or
+        bottom edge shifts everything (parts, traces, jumpers, islands, vias) so the board's corner
+        stays at 0, 0. Nothing is rotated or re-routed, so every connection stays joined. The size
+        stays between 10 and 400 mm; returns False when nothing changed."""
+        w = min(400.0, max(10.0, self.width + left + right))
+        h = min(400.0, max(10.0, self.height + bottom + top))
+        # a clamp must not move the opposite edge: take the change out of the edge being dragged
+        if abs(w - (self.width + left + right)) > 1e-9:
+            if abs(left) > abs(right):
+                left = w - self.width - right
+            else:
+                right = w - self.width - left
+        if abs(h - (self.height + bottom + top)) > 1e-9:
+            if abs(bottom) > abs(top):
+                bottom = h - self.height - top
+            else:
+                top = h - self.height - bottom
+        if abs(w - self.width) < 1e-9 and abs(h - self.height) < 1e-9 and not left and not bottom:
+            return False
+        dx, dy = left, bottom
+        if dx or dy:
+            for p in self.parts.values():
+                p.x += dx
+                p.y += dy
+            for t in self.traces:
+                t.points = [(x + dx, y + dy) for x, y in t.points]
+            for j in self.jumpers:
+                j.a = (j.a[0] + dx, j.a[1] + dy)
+                j.b = (j.b[0] + dx, j.b[1] + dy)
+            for i in self.islands:
+                i.x += dx
+                i.y += dy
+            for v in self.vias:
+                v.x += dx
+                v.y += dy
+        self.width, self.height = w, h
+        self.touch()
+        return True
 
     # ------------------------------------------------------------------ basics
     def touch(self) -> None:
@@ -335,28 +377,50 @@ class Board:
             return
         del self.parts[ref]
         prefix = ref + "."
+        hit = set()
         for n in list(self.nets.values()):
+            if any(p.startswith(prefix) for p in n.pins):
+                hit.add(n.name)
             n.pins = [p for p in n.pins if not p.startswith(prefix)]
             n.links = [lk for lk in n.links if not (lk[0].startswith(prefix) or lk[1].startswith(prefix))]
             if len(n.pins) < 2:
                 self.drop_net(n.name)
-        self.clear_auto_routes()
+        # only the nets that lost a pin need re-routing; leave every other trace alone
+        self.clear_auto_routes(hit)
         self.touch()
 
-    def move_part(self, ref: str, x: float, y: float) -> None:
+    def _follow(self, ref: str, before: dict) -> None:
+        """Rubber band: traces and jumpers on the part's pads go with it."""
+        if before:
+            from .tidy import follow_part
+            follow_part(self, ref, before)
+
+    def _snapshot(self, ref: str, follow: bool) -> dict:
+        if not follow or not (self.traces or self.jumpers):
+            return {}
+        from .tidy import part_pin_positions
+        return part_pin_positions(self, ref)
+
+    def move_part(self, ref: str, x: float, y: float, follow: bool = True) -> None:
         p = self.parts[ref]
+        before = self._snapshot(ref, follow)
         p.x, p.y = float(x), float(y)
         self.touch()
+        self._follow(ref, before)
 
-    def rotate_part(self, ref: str, step: int = 90) -> None:
+    def rotate_part(self, ref: str, step: int = 90, follow: bool = True) -> None:
         p = self.parts[ref]
+        before = self._snapshot(ref, follow)
         p.rot = (p.rot + step) % 360
         self.touch()
+        self._follow(ref, before)
 
-    def flip_part(self, ref: str) -> None:
+    def flip_part(self, ref: str, follow: bool = True) -> None:
         p = self.parts[ref]
+        before = self._snapshot(ref, follow)
         p.flip = not p.flip
         self.touch()
+        self._follow(ref, before)
 
     # -------------------------------------------------------------------- pins
     def split_pin(self, pin: str) -> Tuple[str, str]:
@@ -495,9 +559,10 @@ class Board:
             return
         n.pins.remove(pin)
         n.links = [lk for lk in n.links if pin not in lk]
+        name = n.name
         if len(n.pins) < 2:
             self.drop_net(n.name)
-        self.clear_auto_routes()
+        self.clear_auto_routes({name})
         self.touch()
 
     def rename_net(self, old: str, new: str) -> None:
@@ -572,9 +637,14 @@ class Board:
         trace.points, trace.widths = new_pts, new_w
         self.touch()
 
-    def clear_auto_routes(self) -> None:
-        self.traces = [t for t in self.traces if t.manual]
-        self.jumpers = [j for j in self.jumpers if not j.auto]
+    def clear_auto_routes(self, nets=None) -> None:
+        """Remove auto-routed copper: all of it, or only that of the given nets."""
+        if nets is None:
+            self.traces = [t for t in self.traces if t.manual]
+            self.jumpers = [j for j in self.jumpers if not j.auto]
+        else:
+            self.traces = [t for t in self.traces if t.manual or t.net not in nets]
+            self.jumpers = [j for j in self.jumpers if not j.auto or j.net not in nets]
         self.touch()
 
     def clear_all_routes(self) -> None:
@@ -614,6 +684,9 @@ class Board:
             for si in range(len(t.points) - 1):
                 a, b = t.points[si], t.points[si + 1]
                 shapes.append(Cap(a[0], a[1], b[0], b[1], t.widths[si] / 2.0, t.net, ("trace", ti, si)))
+        if self.settings.fillets and self.traces:
+            from .fillets import pad_fillets
+            shapes.extend(pad_fillets(self, shapes))
         r = self.settings.jumper_pad / 2.0
         for ji, j in enumerate(self.jumpers):
             shapes.append(Cap(j.a[0], j.a[1], j.a[0], j.a[1], r, j.net, ("jpad", ji, 0)))
@@ -933,8 +1006,10 @@ class Board:
     def mirror_part(self, ref: str) -> bool:
         """Mount the part on the other side (mirror it about its pin 1). Returns the new is_mirrored()."""
         p = self.parts[ref]
+        before = self._snapshot(ref, True)
         p.flip = not p.flip
         self.touch()
+        self._follow(ref, before)
         return self.is_mirrored(ref)
 
     def is_fully_routed(self) -> bool:
@@ -943,7 +1018,7 @@ class Board:
     # --------------------------------------------------------------- save/load
     def to_dict(self) -> dict:
         used = {pl.part_id for pl in self.parts.values()}
-        return {
+        out = {
             "format": FORMAT, "version": FORMAT_VERSION, "name": self.name,
             "width": self.width, "height": self.height,
             "settings": self.settings.to_dict(),
@@ -958,6 +1033,11 @@ class Board:
             "vias": [v.to_dict() for v in self.vias],
             "defs": {pid: self.get_def(pid).to_dict() for pid in sorted(used)},
         }
+        if self.schematic and (self.schematic.get("symbols") or self.schematic.get("wires")
+                               or self.schematic.get("labels")):
+            from . import schematic
+            out["schematic"] = schematic.clean(self.schematic)
+        return out
 
     @staticmethod
     def from_dict(d: dict) -> "Board":
@@ -978,6 +1058,9 @@ class Board:
         b.jumpers = [Jumper.from_dict(j) for j in d.get("jumpers", [])]
         b.islands = [Island.from_dict(i) for i in d.get("islands", [])]
         b.vias = [Via.from_dict(v) for v in d.get("vias", [])]
+        if d.get("schematic"):
+            from . import schematic
+            b.schematic = schematic.clean(d["schematic"])
         b._net_counter = max([int(m.group(1)) for n in b.nets for m in [re.match(r"^N(\d+)$", n)] if m] + [0])
         b.touch()
         return b

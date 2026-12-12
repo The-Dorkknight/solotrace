@@ -1,6 +1,6 @@
 # Required Notice: Copyright Matthew Armstrong (https://github.com/The-Dorkknight)
 # Licensed under the PolyForm Noncommercial License 1.0.0. No warranty.
-"""0.8.0: moving a part after the traces are laid. Traces never follow a part, so a pad can land on
+"""0.8.0: moving a part after the traces are laid. Traces follow a part (0.12.1) but are not re-checked, so a pad can land on
 another net's trace; that must be reported at once (live while dragging, and on drop), and Check must
 agree with a brute-force comparison of every pair of copper shapes."""
 import itertools

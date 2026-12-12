@@ -135,6 +135,31 @@ class InTheBrowser(unittest.TestCase):
                 with pg.expect_download() as dl:
                     pg.keyboard.press("Control+s")
                 self.assertTrue(dl.value.suggested_filename.endswith(".solotrace"))
+                # a datasheet PDF read by Python inside the page (zlib, hashlib, AES-256 in Pyodide)
+                with pg.expect_file_chooser() as fc:
+                    pg.click("#btn-datasheet")
+                fc.value.set_files(os.path.join(ROOT, "tests", "data", "mock-dm555-aes256.pdf"))
+                pg.wait_for_selector('#modal [data-k="labels"]', timeout=120000)
+                self.assertEqual(pg.input_value('#modal [data-k="labels"]'), "GND TRIG OUT RESET CONT THRES DISCH VCC")
+                pg.click("#modal button")                        # close the datasheet dialog
+                pg.wait_for_timeout(300)
+                # the Schematic tab: a sketch is routed into a board, all in Python inside the page
+                from solotrace import demos
+                name = next(n for n in demos.DEMOS if n.startswith("Sketch: 555"))
+                self.assertTrue(pg.evaluate("document.getElementById('views').hidden"))      # off by default
+                pg.evaluate("n => api('demo', {name: n})", name)          # the sketch example switches it on
+                pg.wait_for_timeout(500)
+                self.assertFalse(pg.evaluate("document.getElementById('views').hidden"))
+                pg.click("button.view[data-view=schematic]")
+                pg.wait_for_timeout(800)
+                self.assertEqual(pg.evaluate("S.sch.symbols.length"), 8)
+                pg.click("#panel button.accent")
+                for _ in range(600):
+                    pg.wait_for_timeout(300)
+                    if pg.evaluate("S && S.view === 'layout' && S.unrouted === 0 && document.getElementById('job').hidden"):
+                        break
+                self.assertEqual(pg.evaluate("S.view"), "layout")
+                self.assertEqual(pg.evaluate("S.unrouted"), 0)
                 self.assertEqual(errors, [])
                 b.close()
         finally:

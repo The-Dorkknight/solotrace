@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 import markdown                                       # noqa: E402
 from solotrace import __version__, __build_date__     # noqa: E402
 
-PARTS = [("README.md", ""), ("HOW_IT_WORKS.md", "how-it-works"), ("docs/research/breakout-boards.md", "breakouts"), ("docs/research/pcb-antennas.md", "antennas"),
+PARTS = [("README.md", ""), ("HOW_IT_WORKS.md", "how-it-works"), ("docs/research/breakout-boards.md", "breakouts"), ("docs/research/pcb-antennas.md", "antennas"), ("docs/research/datasheet-import.md", "datasheets"), ("docs/research/schematic-plan.md", "schematic"),
          ("CHANGELOG.md", "changelog"), ("DESIGN_NOTES.md", "design-notes")]
 CSS = """
 body{font:10.5pt/1.45 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#111;max-width:none}
@@ -35,6 +35,34 @@ blockquote{border-left:3px solid #c80;margin:8px 0;padding:2px 10px;background:#
 """
 
 
+_CACHE = os.path.join(ROOT, "docs", ".pdf-img-cache")
+
+
+def _small(path):
+    """The PDF carries a downsampled JPEG copy of each picture (the repository keeps the originals):
+    Chromium would otherwise embed them at full size and the guide grows past 4 MB."""
+    if not os.path.isfile(path) or not path.lower().endswith((".webp", ".png", ".jpg", ".jpeg")):
+        return path
+    try:
+        from PIL import Image
+    except ImportError:
+        return path
+    os.makedirs(_CACHE, exist_ok=True)
+    out = os.path.join(_CACHE, re.sub(r"[^A-Za-z0-9]+", "_", os.path.relpath(path, ROOT)) + ".jpg")
+    im = Image.open(path)
+    if im.mode in ("RGBA", "LA", "P"):
+        im = im.convert("RGBA")
+        bg = Image.new("RGB", im.size, "white")
+        bg.paste(im, mask=im.split()[-1])
+        im = bg
+    else:
+        im = im.convert("RGB")
+    if im.width > 900:
+        im = im.resize((900, round(im.height * 900 / im.width)), Image.LANCZOS)
+    im.save(out, "JPEG", quality=72, optimize=True)
+    return out
+
+
 def render(path):
     text = open(os.path.join(ROOT, path), encoding="utf-8").read()
     base = os.path.dirname(path)
@@ -43,7 +71,7 @@ def render(path):
         src = m.group(2)
         if re.match(r"^(https?:|data:|/)", src):
             return m.group(0)
-        return "%s%s)" % (m.group(1), "file://" + os.path.normpath(os.path.join(ROOT, base, src)))
+        return "%s%s)" % (m.group(1), "file://" + _small(os.path.normpath(os.path.join(ROOT, base, src))))
     text = re.sub(r"(!\[[^\]]*\]\()([^)\s]+)\)", fix, text)
     return markdown.markdown(text, extensions=["tables", "fenced_code", "sane_lists"])
 
@@ -73,6 +101,8 @@ def main():
             br.close()
     finally:
         os.remove(tmp)
+        import shutil
+        shutil.rmtree(_CACHE, ignore_errors=True)
     print("wrote", out, os.path.getsize(out), "bytes")
 
 

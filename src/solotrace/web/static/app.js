@@ -129,7 +129,7 @@ function applyState(st) {
   if (!S.fill_ready && !st.job) { clearTimeout(fillTimer); fillTimer = setTimeout(getState, 700); }
 }
 let fillTimer = null;
-const INLINE_ERRORS = new Set(["apply_settings", "apply_islands", "apply_backplane", "save_part", "save_coil", "new_board"]);
+const INLINE_ERRORS = new Set(["apply_settings", "apply_islands", "apply_backplane", "save_part", "save_coil", "save_datasheet_part", "new_board"]);
 function handleOut(out, name) {
   if (out.error && !INLINE_ERRORS.has(name)) showText("SoloTrace", out.error, true);
   if (out.dialog) openDialog(out.dialog);
@@ -347,6 +347,7 @@ function drawPinLabels(c, p) {
 }
 function draw() {
   if (!S) return;
+  if (S.view === "schematic") { schDraw(); return; }
   const key = [S.rev, V.scale, V.ox, V.oy, V.mirror, V.showGrid, hoverNet, !!DR, JSON.stringify(S.sel)].join("|");
   if (key !== backKey) { drawBack(); backKey = key; }
   ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
@@ -355,6 +356,13 @@ function draw() {
 }
 function drawOverlay(c) {
   const sc = V.scale, wx = cursor.x, wy = cursor.y;
+  if (S.tool === "select" && !DR) {
+    // grab handles: drag any edge or corner of the board to resize it
+    c.fillStyle = COL.outline; c.strokeStyle = "#10261a"; c.lineWidth = 1;
+    for (const [hx, hy] of [[0, 0], [S.w / 2, 0], [S.w, 0], [0, S.h / 2], [S.w, S.h / 2], [0, S.h], [S.w / 2, S.h], [S.w, S.h]]) {
+      const [q, r] = w2s(hx, hy); c.fillRect(q - 4, r - 4, 8, 8); c.strokeRect(q - 4, r - 4, 8, 8);
+    }
+  }
   if (DR && DR.moved) {
     const d = DR.desc;
     if (d.ref) {
@@ -364,6 +372,14 @@ function drawOverlay(c) {
       for (const s of S.copper) if (s.tag && s.tag[0] === "pad" && s.tag[1] === d.ref) shape(c, s, gcol, 0, ddx, ddy);
       for (const sg of p.segs) line(c, w2s(sg[0] + ddx, sg[1] + ddy), w2s(sg[2] + ddx, sg[3] + ddy), gcol, 1);
       for (const [hx, hy] of probeHits) { const q = w2s(hx, hy); c.strokeStyle = COL.drc; c.lineWidth = 3; c.beginPath(); c.arc(q[0], q[1], 11, 0, Math.PI * 2); c.stroke(); }
+    } else if (d.board_resize) {
+      const e = d.board_resize, [sx, sy] = snap(wx, wy);
+      const x0 = e.includes("l") ? sx : 0, x1 = e.includes("r") ? sx : S.w, y0 = e.includes("b") ? sy : 0, y1 = e.includes("t") ? sy : S.h;
+      const a = w2s(Math.min(x0, x1), Math.max(y0, y1)), z = w2s(Math.max(x0, x1), Math.min(y0, y1));
+      c.strokeStyle = COL.ghost; c.lineWidth = 2; c.setLineDash([8, 4]);
+      c.strokeRect(Math.min(a[0], z[0]), Math.min(a[1], z[1]), Math.abs(z[0] - a[0]), Math.abs(z[1] - a[1])); c.setLineDash([]);
+      c.fillStyle = COL.ghost; c.font = "bold 12px system-ui, sans-serif"; c.textAlign = "left"; c.textBaseline = "top";
+      c.fillText(Math.abs(x1 - x0).toFixed(1) + " x " + Math.abs(y1 - y0).toFixed(1) + " mm", Math.max(a[0], z[0]) + 10, Math.max(a[1], z[1]) + 10);
     } else if (d.draw_island) {
       const [x1, y1] = snap(wx, wy, ISLAND_GRID), a = w2s(d.draw_island[0], d.draw_island[1]), e = w2s(x1, y1);
       c.strokeStyle = COL.ghost; c.lineWidth = 2; c.setLineDash([6, 3]); c.strokeRect(Math.min(a[0], e[0]), Math.min(a[1], e[1]), Math.abs(e[0] - a[0]), Math.abs(e[1] - a[1])); c.setLineDash([]);
@@ -539,6 +555,7 @@ document.addEventListener("keydown", e => {
   const tag = (e.target.tagName || "").toLowerCase();
   if (!$("modal-back").hidden) { if (e.key === "Escape") closeModal(); return; }
   if (tag === "input" || tag === "textarea" || tag === "select") { if (e.key === "Escape") e.target.blur(); return; }
+  if (typeof schKey === "function" && schKey(e)) { e.preventDefault(); return; }
   const k = e.key, ctrl = e.ctrlKey || e.metaKey;
   const tools = { s: "select", p: "place", w: "wire", t: "trace", x: "trim", c: "cut", j: "jumper", i: "island", v: "via" };
   if (ctrl && k.toLowerCase() === "z") { e.preventDefault(); api("undo"); }
@@ -564,6 +581,7 @@ function toggleMirror() { V.mirror = !V.mirror; setStatus("Viewing the " + (V.mi
 // ------------------------------------------------------------------ chrome (tool bar, status)
 function setStatus(t) { $("status").textContent = t || ""; }
 function updateChrome() {
+  if (typeof schChrome === "function") schChrome();
   document.querySelectorAll(".tool").forEach(b => b.classList.toggle("active", b.dataset.tool === S.tool));
   $("btn-undo").disabled = !S.can_undo; $("btn-redo").disabled = !S.can_redo;
   $("stamp").textContent = "SoloTrace v" + S.version + " (Built " + S.build + ") WIP";
@@ -704,7 +722,7 @@ function widget(w) {
   else if (w.t === "label") { el = document.createElement("div"); el.textContent = w.text; if (w.muted) el.className = "muted"; if (w.warn) el.className = "warn-text"; if (w.bold) el.style.fontWeight = "700"; if (w.rigid) el.className = "rigid"; if (w.mirror) el.className = "mirror-note"; }
   else if (w.t === "sep") { el = document.createElement("hr"); }
   else if (w.t === "row") { el = document.createElement("div"); el.className = "row"; for (const k of w.items) el.appendChild(widget(k)); }
-  else if (w.t === "button") { el = document.createElement("button"); el.textContent = w.label; if (w.style === "red") el.className = "red"; if (w.small) el.className += " small"; el.onclick = () => runCmd(w.cmd, w.args); }
+  else if (w.t === "button") { el = document.createElement("button"); el.textContent = w.label; if (w.style === "red") el.className = "red"; if (w.style === "accent") el.className = "accent"; if (w.small) el.className += " small"; el.onclick = () => runCmd(w.cmd, w.args); }
   else if (w.t === "check") {
     el = document.createElement("label"); el.className = "check" + (w.mirror ? " mirror-check" : ""); const i = document.createElement("input"); i.type = "checkbox"; i.checked = !!w.value; if (w.id) i.id = "pw-" + w.id;
     i.onchange = () => { if (w.cmd !== "noop") runCmd(w.cmd, Object.assign({}, w.args, { value: i.checked })); };
@@ -751,7 +769,7 @@ async function runCmd(cmd, args) {
   args = args || {};
   if (cmd === "fit") return fit();
   if (cmd === "mirror") return toggleMirror();
-  if (cmd === "pick_file") { if (args.what === "kicad") $("file-kicad").click(); return; }
+  if (cmd === "pick_file") { if (args.what === "kicad") $("file-kicad").click(); if (args.what === "pdf") $("file-pdf").click(); return; }
   if (cmd === "show_countersink") { const out = await api(cmd, args); return out; }
   return api(cmd, args);
 }
@@ -818,14 +836,16 @@ function menuItems(which) {
     { label: "Tidy all traces", cmd: "tidy_all", args: {} }, { label: "Check (DRC)", cmd: "show_drc", args: {} },
     { sep: true },
     { label: "Board size and rules...", cmd: "dialog", args: { name: "settings" } },
-    { label: "Ground fill (deadbug / Manhattan)...", cmd: "dialog", args: { name: "islands" } },
+    { label: "Ground fill (copper pour)...", cmd: "dialog", args: { name: "islands" } },
     { label: "Ground fill on", checked: st.island_mode, cmd: "toggle_islands", args: {} },
     { label: "Back-side ground plane...", cmd: "dialog", args: { name: "backplane" } },
     { sep: true },
     check("Auto-route may add wire-link jumpers", "allow_jumpers", st.allow_jumpers),
     check("Keep traces out from under part bodies", "keep_out_under_parts", st.keep_out),
+    check("Filleted pads (teardrops)", "fillets", st.fillets),
     { label: "Auto-route algorithm", sub: [["auto", "Auto (negotiated, then classic if needed)"], ["negotiated", "Negotiated congestion (PathFinder)"], ["classic", "Classic (best of 6 orders)"]].map(([v, t]) => ({ label: t, checked: st.router === v, cmd: "setting", args: { key: "router", value: v } })) },
     { label: "Auto-place algorithm", sub: [["anneal", "Annealing (length and crossings)"], ["routability", "Routability (congestion-aware, experimental)"]].map(([v, t]) => ({ label: t, checked: st.placer === v, cmd: "setting", args: { key: "placer", value: v } })) },
+    { label: "Show the Schematic tab (draw the circuit first; off by default)", checked: !!S.show_schematic, cmd: "show_schematic", args: { value: !S.show_schematic } },
     { label: "New parts get", sub: [["tht", "Through-hole pads"], ["dead", "Deadbug pads (no holes)"], ["mixed", "Both"]].map(([v, t]) => ({ label: t, checked: S.default_style === v, cmd: "default_style", args: { value: v } })) },
   ];
   if (which === "parts") return [
@@ -834,6 +854,7 @@ function menuItems(which) {
     { sep: true },
     { label: "New footprint (My parts)...", cmd: "dialog", args: { name: "footprint" } },
     { label: "PCB coil generator...", cmd: "dialog", args: { name: "coil" } },
+    { label: "Part from a datasheet PDF...", action: () => $("file-pdf").click() },
     { label: "Import a KiCad footprint (.kicad_mod)...", action: () => $("file-kicad").click() },
     { label: "Reload the parts list", action: loadLibrary },
   ];
@@ -849,6 +870,7 @@ function menuItems(which) {
       { label: "Back-side ground plane SVG", action: () => exportChecked("/api/export/svg?mirror=0&layer=top") },
       { label: "Countersink list", cmd: "show_countersink", args: {} });
     items.push({ sep: true }, { label: "Laser G-code (Elegoo Phecda)...", cmd: "dialog", args: { name: "laser" } },
+      { label: "3D-printed resist G-code (VERY EXPERIMENTAL, can wreck your printer)...", cmd: "dialog", args: { name: "printresist" } },
       { sep: true }, { label: "Bill of materials (csv)", action: () => download("/api/export/bom") });
     return items;
   }
@@ -886,6 +908,18 @@ function readFile(input, cb) {
 }
 readFile($("file-open"), (text, name) => { const go = () => api("open_text", { text, name }); if (S.dirty) ask("This board has unsaved changes. Open " + name + " anyway?", go); else go(); });
 readFile($("file-netlist"), (text, name) => api("import_netlist", { text, name }));
+$("file-pdf").onchange = () => {
+  const input = $("file-pdf"); const f = input.files[0]; if (!f) return;
+  const rd = new FileReader();
+  rd.onload = async () => {
+    const bytes = new Uint8Array(rd.result); let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    const m = openModal("<h2>Reading the datasheet...</h2><div class=\"info\">" + esc(f.name) + " (" + Math.round(f.size / 1024) + " kB). Large datasheets can take a minute on a slow PC.</div>");
+    await api("datasheet_read", { b64: btoa(bin), name: f.name });
+    const h = $("modal").querySelector("h2"); if (h && h.textContent.startsWith("Reading the datasheet")) closeModal();
+  };
+  rd.readAsArrayBuffer(f); input.value = "";
+};
 readFile($("file-kicad"), async (text) => {
   const out = await api("import_kicad", { text });
   if (out.preset) { await api("dialog", { name: "footprint" }); for (const k in out.preset) { const el = $("modal").querySelector('[data-k="' + k + '"]'); if (el) el.value = out.preset[k]; } }
@@ -952,13 +986,14 @@ function readFields(m, fields) {
 }
 function openDialog(d) {
   if (d.laser) return openLaser(d);
+  if (d.printresist) return openPrintResist(d);
   const m = openModal("<h2>" + esc(d.title) + "</h2>" + (d.warn ? '<div class="warnbox">' + esc(d.warn) + "</div>" : "") +
     '<div class="fields">' + d.fields.map(fieldHtml).join("") + "</div>" + (d.info ? '<div class="info">' + esc(d.info) + "</div>" : "") +
     '<div class="error" hidden></div><div class="buttons"></div>');
   const b = m.querySelector(".buttons");
   if (d.submit) {
     const ok = document.createElement("button"); ok.textContent = d.ok || "OK"; ok.className = "accent";
-    ok.onclick = async () => { const out = await api(d.submit, { values: readFields(m, d.fields) }); if (out && out.error) { const e = m.querySelector(".error"); e.hidden = false; e.textContent = out.error; } else closeModal(); };
+    ok.onclick = async () => { const out = await api(d.submit, { values: readFields(m, d.fields) }); if (out && out.error) { const e = m.querySelector(".error"); e.hidden = false; e.textContent = out.error; } else { closeModal(); if (d.submit.startsWith("save_")) loadLibrary(); } };
     b.appendChild(ok);
   }
   for (const x of d.buttons || []) {
@@ -966,12 +1001,18 @@ function openDialog(d) {
     bt.onclick = async () => {
       if (x.cmd === "footprint_preset") { const out = await api(x.cmd, x.args); if (out.pads) m.querySelector('[data-k="pads"]').value = out.pads; return; }
       if (x.cmd === "coil_calc") { const out = await api("coil_calc", { values: readFields(m, d.fields) }); const e = m.querySelector(".error"); e.hidden = false; e.classList.toggle("okmsg", !!out.ok); e.textContent = out.report || ""; return; }
+      if (x.cmd === "pick_file" && x.args && x.args.what === "pdf") { $("file-pdf").click(); return; }
       if (x.cmd === "pick_file") { readFile($("file-kicad"), async (text) => { const out = await api("import_kicad", { text }); if (out.preset) for (const k in out.preset) { const el = m.querySelector('[data-k="' + k + '"]'); if (el) el.value = out.preset[k]; } }); $("file-kicad").click(); return; }
       runCmd(x.cmd, x.args);
     };
     b.appendChild(bt);
   }
   const c = document.createElement("button"); c.textContent = d.submit ? "Cancel" : "Close"; c.onclick = closeModal; b.appendChild(c);
+  if (d.datasheet) {
+    const sel = m.querySelector('[data-k="fp"]'), rep = m.querySelector('[data-k="report"]');
+    if (rep) { rep.readOnly = true; rep.rows = 6; }
+    if (sel) sel.onchange = async () => { const out = await api("datasheet_relabel", { key: sel.value }); m.querySelector('[data-k="labels"]').value = out.labels || ""; if (rep) rep.value = out.report || ""; };
+  }
   const first = m.querySelector("input, select, textarea"); if (first) first.focus();
 }
 function openLaser(d) {
@@ -992,6 +1033,20 @@ function openLaser(d) {
   $("lz-frame").onclick = () => download("/api/laser/gcode", { kind: "frame", values: vals() });
   $("lz-speed").onclick = () => download("/api/laser/gcode", { kind: "speed", values: vals() });
   $("lz-ladder").onclick = () => download("/api/laser/gcode", { kind: "ladder", values: vals() });
+  refresh();
+}
+function openPrintResist(d) {
+  const m = openModal("<h2>" + esc(d.title) + "</h2><div class=\"warnbox danger\">" + esc(d.warn) + '</div><div class="laser"><div><div class="fields">' +
+    d.fields.map(fieldHtml).join("") + '</div><div class="buttons"><button class="accent" id="pr-save">Save G-code</button><button id="pr-prev">Update preview</button><button id="pr-close">Close</button></div>' +
+    '<div class="info">' + esc(d.info) + '</div></div><div><div id="pr-summary" style="font-weight:700"></div><div id="pr-warn" class="warn-text"></div><img id="pr-img" alt="resist preview"><div class="muted">Preview: component-side view. Orange = plastic printed, dark = bare copper-clad board.</div></div></div>');
+  const vals = () => readFields(m, d.fields);
+  const refresh = async () => {
+    const j = await post("/api/printresist/preview", { values: vals() });
+    if (j.error) { $("pr-warn").textContent = j.error; $("pr-summary").textContent = ""; $("pr-img").removeAttribute("src"); return; }
+    $("pr-img").src = "data:image/png;base64," + j.png; $("pr-summary").textContent = j.summary + " (" + j.options + ")"; $("pr-warn").textContent = (j.warnings || []).join("\n");
+  };
+  $("pr-prev").onclick = refresh; $("pr-close").onclick = closeModal;
+  $("pr-save").onclick = () => download("/api/printresist/gcode", { values: vals() });
   refresh();
 }
 function disclaimer(title) {
@@ -1036,6 +1091,7 @@ window.addEventListener("resize", resize);
 })();
 $("btn-newfp").onclick = () => runCmd("dialog", { name: "footprint" });
 $("btn-coil").onclick = () => runCmd("dialog", { name: "coil" });
+$("btn-datasheet").onclick = () => $("file-pdf").click();
 async function start() {
   resize();
   if (BROWSER) {

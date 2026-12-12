@@ -191,6 +191,7 @@ class App:
         self.auto_tidy = tk.BooleanVar(value=True)
         self.jumpers_var = tk.BooleanVar(value=self.board.settings.allow_jumpers)
         self.keepout_var = tk.BooleanVar(value=self.board.settings.keep_out_under_parts)
+        self.fillet_var = tk.BooleanVar(value=self.board.settings.fillets)
         self.island_var = tk.BooleanVar(value=self.board.settings.island_mode)
         self.hover_net: Optional[str] = None
         self.menu_preview = None
@@ -335,6 +336,7 @@ class App:
         self.fav_btn.pack(fill="x", pady=(0, 3))
         ttk.Button(left, text="New footprint...", command=self.footprint_wizard).pack(fill="x")
         ttk.Button(left, text="PCB coil generator...", command=self.coil_dialog).pack(fill="x", pady=(3, 0))
+        ttk.Button(left, text="Part from datasheet PDF...", command=self.datasheet_dialog).pack(fill="x", pady=(3, 0))
         self.preview_id: Optional[str] = None
         self.fill_library()
         self._fill_quick()
@@ -423,6 +425,7 @@ class App:
         b.add_cascade(label="Auto-place algorithm", menu=pm)
         b.add_checkbutton(label="Keep traces out from under parts", variable=self.keepout_var,
                           command=self._toggle_keepout)
+        b.add_checkbutton(label="Filleted pads (teardrops)", variable=self.fillet_var, command=self._toggle_fillets)
         b.add_separator()
         b.add_checkbutton(label="Ground fill (RF / Manhattan)", variable=self.island_var,
                           command=self._toggle_islands)
@@ -453,6 +456,7 @@ class App:
         p = tk.Menu(m, tearoff=0)
         p.add_command(label="New footprint...", command=self.footprint_wizard)
         p.add_command(label="PCB coil generator...", command=self.coil_dialog)
+        p.add_command(label="Part from a datasheet PDF...", command=self.datasheet_dialog)
         p.add_command(label="Import KiCad .kicad_mod...", command=self.import_kicad)
         p.add_command(label="Open my parts folder", command=self.show_parts_folder)
         m.add_cascade(label="Parts", menu=p)
@@ -531,6 +535,7 @@ class App:
         self.board = Board.from_dict(json.loads(snap))
         self.jumpers_var.set(self.board.settings.allow_jumpers)
         self.keepout_var.set(self.board.settings.keep_out_under_parts)
+        self.fillet_var.set(self.board.settings.fillets)
         self.island_var.set(self.board.settings.island_mode)
         self.router_var.set(self.board.settings.router)
         self.placer_var.set(self.board.settings.placer)
@@ -1328,7 +1333,7 @@ class App:
 
     def part_report(self, ref: str, what: str = "Moved") -> List:
         """After a part has moved, turned, been mirrored or placed: mark what it now collides with
-        (red rings) and say so in the status bar. Traces never follow a part, so this is where a pad
+        (red rings) and say so in the status bar. Traces follow a part, but they are not re-checked, so this is where a pad
         dropped on another net's trace is caught, without waiting for Check."""
         issues, msg = after_part_edit(self.board, ref, what)
         self.marks = [(i.x, i.y) for i in issues if i.severity != "info"]
@@ -1775,6 +1780,13 @@ class App:
                                     "and penalises pads boxed in by other parts; cooling adapts to the acceptance rate. "
                                     "Slower; often fewer crossings."}[self.board.settings.placer])
 
+    def _toggle_fillets(self) -> None:
+        self.push_undo()
+        self.board.settings.fillets = bool(self.fillet_var.get())
+        self.board.touch()
+        self.status("Filleted pads %s." % ("on" if self.board.settings.fillets else "off"))
+        self.redraw()
+
     def _toggle_keepout(self) -> None:
         self.push_undo()
         self.board.settings.keep_out_under_parts = bool(self.keepout_var.get())
@@ -1785,13 +1797,8 @@ class App:
     def _toggle_islands(self) -> None:
         st = self.board.settings
         on = bool(self.island_var.get())
-        dead = False
-        if on and any((pl.style != "dead" or pl.pad_styles) and not self.board.is_smd(r)
-                      for r, pl in self.board.parts.items()):
-            dead = messagebox.askyesno(
-                APP_NAME, "A ground-fill board is usually built with the parts soldered straight onto the copper.\n\n"
-                "Make every pad a deadbug pad (no holes to drill)?", parent=self.root)
-        self.set_islands(on, st.island_net, st.island_gap, st.island_grow, dead)
+        # the fill and deadbug pads are separate choices: the fill works round drilled pads and traces
+        self.set_islands(on, st.island_net, st.island_gap, st.island_grow, False)
 
     def island_dialog(self) -> None:
         from .dialogs import IslandDialog
@@ -1813,11 +1820,7 @@ class App:
             from .islands import ground_net
             g = ground_net(b)
             if g:
-                # the fill joins the ground net; its automatic traces are no longer needed
-                before = len(b.traces)
-                b.traces = [t for t in b.traces if t.manual or t.net != g]
-                if len(b.traces) != before:
-                    msg.append("Removed %d automatic %s trace(s): the fill joins them." % (before - len(b.traces), g))
+                # traces already laid stay (a ground trace inside the fill just merges with it)
                 msg.insert(0, "Ground fill on: ground fill on %s, %.2g mm gap round everything else." % (g, max(gap, st.clearance)))
             else:
                 msg.insert(0, "Ground fill on, but there is no net to use as ground yet; wire some pins first.")
@@ -3377,6 +3380,7 @@ class App:
         self.cut_start = None
         self.jumpers_var.set(board.settings.allow_jumpers)
         self.keepout_var.set(board.settings.keep_out_under_parts)
+        self.fillet_var.set(board.settings.fillets)
         self.island_var.set(board.settings.island_mode)
         self.router_var.set(board.settings.router)
         self.placer_var.set(board.settings.placer)
@@ -3658,6 +3662,10 @@ class App:
     def coil_dialog(self) -> None:
         from .dialogs import CoilDialog
         self.coil_dlg = CoilDialog(self)
+
+    def datasheet_dialog(self, path: Optional[str] = None) -> None:
+        from .dialogs import DatasheetDialog
+        self.ds_dlg = DatasheetDialog(self, path)
 
     def laser_dialog(self) -> None:
         from .dialogs import LaserDialog

@@ -67,6 +67,8 @@ def _mst(pts: List[Point]) -> List[Tuple[Point, Point]]:
     return edges
 
 
+W_ALIGN = 0.25           # a ratsnest line that is neither level nor upright costs a little more: it makes a kinked trace
+W_EXTENT = 0.6           # per mm of width + height the parts take up: a quick-and-dirty board wants to be small
 RUDY_CELL = 5.0          # mm; the congestion grid
 W_RUDY = 2.0             # cost per mm of estimated wire that does not fit its grid cell
 W_BOXED = 15.0           # cost per pad hemmed in on every side
@@ -250,7 +252,18 @@ class Placer:
     # -- cost pieces ------------------------------------------------------------------------
     @staticmethod
     def _len(edges) -> float:
-        return sum(dist(a, b) for a, b in edges)
+        """Estimated wire: the length of every ratsnest line, plus a little for each one that is not
+        level or upright (a trace between those pads would have to bend)."""
+        return sum(dist(a, b) + W_ALIGN * min(abs(a[0] - b[0]), abs(a[1] - b[1])) for a, b in edges)
+
+    def _extent(self) -> float:
+        """Width + height of the box round all the parts: the smaller, the smaller the board can be."""
+        x0 = y0 = 1e18
+        x1 = y1 = -1e18
+        for r in self.refs:
+            q = self._rect(r)
+            x0, y0, x1, y1 = min(x0, q[0]), min(y0, q[1]), max(x1, q[2]), max(y1, q[3])
+        return (x1 - x0) + (y1 - y0)
 
     def _cross_count(self, nets: List[str]) -> int:
         """Crossings involving any edge of ``nets`` (each pair counted once)."""
@@ -303,7 +316,7 @@ class Placer:
             self.part_cells = {}
             self._route_cost(self.refs, list(self.net_pins))
             rc = W_RUDY * self._overflow(range(self.gx * self.gy)) + W_BOXED * self._boxed(self.refs)
-        return length + 10.0 * cross + 6.0 * pen + rc, cross, length, pen
+        return length + 10.0 * cross + 6.0 * pen + rc + W_EXTENT * self._extent(), cross, length, pen
 
     def _count_overlaps(self) -> int:
         n = 0
@@ -352,6 +365,7 @@ class Placer:
         if count is not None:
             count |= self._near(moved)                                        # ... and at the old place
         old_cross = self._cross_count(nets) if nets else 0
+        old_ext = self._extent()
         old_pen = sum(self._part_pen(r) for r in moved)
         old_rc = self._route_cost(moved, nets, count)
         for r in moved:
@@ -362,7 +376,8 @@ class Placer:
         new_len = sum(self._len(self.edges[n]) for n in nets)
         new_pen = sum(self._part_pen(r) for r in moved)
         new_rc = self._route_cost(moved, nets, count)
-        delta = (new_len - old_len) + 10.0 * (new_cross - old_cross) + 6.0 * (new_pen - old_pen) + (new_rc - old_rc)
+        delta = ((new_len - old_len) + 10.0 * (new_cross - old_cross) + 6.0 * (new_pen - old_pen) + (new_rc - old_rc)
+                 + W_EXTENT * (self._extent() - old_ext))
         return delta, new_cross - old_cross, new_len - old_len, new_pen - old_pen, old_edges, nets
 
     def _undo(self, old: dict, old_edges: dict, nets) -> None:
@@ -373,7 +388,9 @@ class Placer:
         if self.mode == "routability":
             self._route_cost(list(old), nets)
 
-    def run(self, time_limit: float = 20.0, iterations: int = 30000) -> PlaceResult:
+    def run(self, time_limit: float = 20.0, iterations: int = 0, restarts: int = 4) -> PlaceResult:
+        """Anneal ``restarts`` times from different scatterings (sharing the time limit), keep the best
+        layout, then polish it by trying every part one grid step in each direction and every turn."""
         res = PlaceResult()
         t0 = time.time()
         b = self.b
@@ -381,22 +398,41 @@ class Placer:
         if not self.movable or not self.net_pins:
             res.seconds = 0.0
             return res
-        # parts that are far off the board or stacked get scattered first
+        n = len(self.movable)
+        iterations = iterations or max(30000, 2500 * n)
         cost, cross, length, pen = self.total_cost()
         res.crossings_before, res.length_before = cross, length
-        if pen > 0:
-            for ref in self.movable:
-                if self._part_pen(ref) > 0:
+        start_state = dict(self.state)
+        champion = None                       # (cost, state)
+        its = 0
+        for k in range(restarts if self.mode == "anneal" else 1):
+            now = time.time()
+            left = time_limit - (now - t0)
+            if left <= 0.5 or (self.cancel and self.cancel()):
+                break
+            if k > 0:
+                self.state = dict(start_state)
+                for ref in self.movable:
                     self._scatter(ref, pg)
+            elif self.total_cost()[3] > 0:
+                for ref in self.movable:      # parts far off the board or stacked get scattered first
+                    if self._part_pen(ref) > 0:
+                        self._scatter(ref, pg)
             cost, cross, length, pen = self.total_cost()
-        best = (cost, dict(self.state))
-        W, H = b.width, b.height
-        if self.mode == "routability":
-            it = self._run_adaptive(cost, cross, length, pen, best, t0, time_limit, pg)
-        else:
-            it = self._run_fixed(cost, cross, length, pen, best, t0, time_limit, pg, iterations)
-        res.iterations = it
-        self.state = dict(self._best_state)
+            best = (cost, dict(self.state))
+            budget = max(0.5, (left * 0.85) / (max(1, (restarts if self.mode == "anneal" else 1) - k)))
+            if self.mode == "routability":
+                its += self._run_adaptive(cost, cross, length, pen, best, t0, time_limit, pg)
+            else:
+                its += self._run_fixed(cost, cross, length, pen, best, now, budget, pg, iterations)
+            self.state = dict(self._best_state)
+            cost = self.total_cost()[0]
+            if champion is None or cost < champion[0] - 1e-9:
+                champion = (cost, dict(self.state))
+        if champion is not None:
+            self.state = dict(champion[1])
+            self._polish(pg, time_limit - (time.time() - t0))
+        res.iterations = its
         cost, cross, length, pen = self.total_cost()
         for ref, (x, y, rot) in self.state.items():
             pl = b.parts[ref]
@@ -407,6 +443,33 @@ class Placer:
         res.overlaps_after = self._count_overlaps()
         res.seconds = time.time() - t0
         return res
+
+    def _polish(self, pg: float, seconds: float) -> None:
+        """Zero-temperature clean-up: move each part one or two grid steps in any of eight directions,
+        or turn it, and keep whatever lowers the cost; repeat until nothing helps (or time runs out)."""
+        t_end = time.time() + max(0.0, min(seconds, 4.0))
+        cost = self.total_cost()[0]
+        for _ in range(12):
+            improved = False
+            for ref in self.movable:
+                if time.time() > t_end or (self.cancel and self.cancel()):
+                    return
+                x, y, rot = self.state[ref]
+                trials = [(x + dx * pg * k, y + dy * pg * k, rot) for k in (1, 2) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                          if dx or dy] + [(x, y, (rot + 90 * q) % 360) for q in (1, 2, 3)]
+                best = (cost, self.state[ref])
+                for cand in trials:
+                    self.state[ref] = cand
+                    c = self.total_cost()[0]
+                    if c < best[0] - 1e-6:
+                        best = (c, cand)
+                self.state[ref] = best[1]
+                if best[0] < cost - 1e-6:
+                    cost = best[0]
+                    improved = True
+            if not improved:
+                break
+        self.total_cost()
 
     def _run_fixed(self, cost, cross, length, pen, best, t0, time_limit, pg, iterations) -> int:
         T0 = max(5.0, cost / max(10, len(self.refs)) * 0.5)

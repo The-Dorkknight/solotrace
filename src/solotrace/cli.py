@@ -27,7 +27,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if "--version" in argv or "-V" in argv:
         print("%s  [WORK IN PROGRESS: MANY FEATURES MAY BE BROKEN]" % title())
         return 0
-    cmds = {"route", "place", "export", "demo", "drc", "islands", "coil", "selftest"}
+    cmds = {"route", "place", "export", "demo", "drc", "islands", "coil", "datasheet", "selftest"}
     if argv and argv[0] == "web":
         argv = argv[1:]
     want_tk = bool(argv) and argv[0] in ("desktop", "tk") or "--tk" in argv or "--desktop" in argv
@@ -89,6 +89,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--bom")
     p.add_argument("--no-mirror", action="store_true", help="print the design view instead of the copper side")
     p.add_argument("--laser")
+    p.add_argument("--print-resist", metavar="FILE", help="VERY EXPERIMENTAL: G-code for a 3D-printed etch resist")
+    p.add_argument("--i-understand-this-can-wreck-my-printer", action="store_true", dest="resist_ack")
+    p.add_argument("--board-thickness", type=float, default=1.6)
+    p.add_argument("--z-offset", type=float, default=0.0)
     p.add_argument("--mode", choices=["negative", "isolation", "positive"], default="negative")
     p.add_argument("--comp", type=float, default=0.0, help="trace adjust, mm per side")
     p.add_argument("--gap", type=float, default=0.6)
@@ -104,6 +108,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--gap", type=float, default=0.4, help="smallest gap between turns, mm")
     p.add_argument("--thick", type=float, default=35.0, help="copper thickness, um")
     p.add_argument("--freq", type=float, default=0.0, help="MHz: also print the parallel capacitor that tunes it")
+    p.add_argument("--save", action="store_true", help="save it as a part under My parts")
+    p = sub.add_parser("datasheet", help="read a datasheet PDF: guess the package and the pin names")
+    p.add_argument("pdf", help="the datasheet PDF")
+    p.add_argument("--footprint", help="footprint id to use instead of the guess (e.g. DIP8_N, TO126_3)")
+    p.add_argument("--labels", help="pin labels to use instead of the ones read, pin 1 first")
+    p.add_argument("--name", help="part name instead of the one guessed")
     p.add_argument("--save", action="store_true", help="save it as a part under My parts")
     sub.add_parser("selftest")
     a = ap.parse_args(argv)
@@ -130,6 +140,32 @@ def main(argv: Optional[List[str]] = None) -> int:
         if res.ok and a.save:
             print("saved", library.save_user_part(coil.coil_part(res)))
         return 0 if res.ok else 1
+    elif a.cmd == "datasheet":
+        import os as _os
+        import sys as _sys
+        from . import datasheet, library
+        try:
+            with open(a.pdf, "rb") as fh:
+                data = fh.read()
+            res = datasheet.analyse(data, _os.path.basename(a.pdf),
+                                    progress=lambda i, n: print("  page %d of %d" % (i, n), file=_sys.stderr, flush=True))
+        except (OSError, datasheet.PdfError) as exc:
+            print("Could not read %s: %s" % (a.pdf, exc))
+            return 2
+        key = a.footprint or res.best_key()
+        print("Part name:  %s" % (a.name or res.name))
+        print("Footprints: " + ("; ".join(k for k, _t in res.footprint_choices()[:8]) or "(none found)"))
+        if not key or datasheet.footprint_for(key) is None:
+            print(res.report())
+            print("No footprint: give one with --footprint.")
+            return 1
+        labels = a.labels or res.labels_text(key)
+        print("Footprint:  %s" % key)
+        print("Pin labels: %s" % labels)
+        print(res.report(key))
+        if a.save:
+            print("saved", library.save_user_part(datasheet.make_part(key, labels, a.name or res.name, _os.path.basename(a.pdf))))
+        return 0
     elif a.cmd == "place":
         from .placer import auto_place
         b = _load(a.board)
@@ -186,6 +222,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         if a.bom:
             from .render import to_bom_csv
             open(a.bom, "w", encoding="utf-8").write(to_bom_csv(b))
+        if a.print_resist:
+            from .printresist import PrintResistOptions, PrintResistError, generate as resist_generate, DANGER
+            print("WARNING:", DANGER)
+            try:
+                job = resist_generate(b, PrintResistOptions(acknowledge=a.resist_ack, board_thickness=a.board_thickness,
+                                                            z_offset=a.z_offset), b.name)
+            except PrintResistError as exc:
+                print("not made:", exc)
+                return 2
+            open(a.print_resist, "w", encoding="utf-8", newline="\n").write(job.gcode)
+            print("print resist:", job.summary())
         if a.laser:
             from .laser import LaserOptions, generate
             o = LaserOptions(mode=a.mode, trace_comp=a.comp, gap=a.gap, line_interval=a.interval, feed=a.feed, power=a.power)

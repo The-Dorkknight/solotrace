@@ -27,12 +27,49 @@ def flasher_555() -> Board:
     b.add_part("C_DISC_5.08", 40.64, 22.86, ref="C2", value="10n")
     b.add_part("LED5", 55.88, 22.86, rot=90, ref="D1", value="LED")
     _net(b, "VCC", "J1.1", "U1.8", "U1.4", "R1.1", cls="Power")
-    _net(b, "GND", "J1.2", "U1.1", "C1.2", "C2.2", "D1.2", cls="Power")
+    _net(b, "GND", "J1.2", "U1.1", "C1.2", "C2.2", "D1.1", cls="Power")
     _net(b, "DIS", "R1.2", "R2.1", "U1.7")
     _net(b, "THR", "R2.2", "U1.6", "U1.2", "C1.1")
     _net(b, "CV", "U1.5", "C2.1")
     _net(b, "OUT", "U1.3", "R3.1")
-    _net(b, "LEDA", "R3.2", "D1.1")
+    _net(b, "LEDA", "R3.2", "D1.2")
+    return b
+
+
+def sketch_555() -> Board:
+    """The 555 flasher DRAWN as a schematic, with every part still waiting beside the board: use
+    "Place and route from sketch" to get the board. The connections come only from the wires and labels."""
+    from . import library, schematic as sc
+    b = Board(70, 50, "555 LED flasher (sketch)")
+
+    def part(pid, x, y, value, rot=0, mirror=False, labels=None, ref=None):
+        ref = sc.add_symbol(b, pid, x, y, value, ref=ref, rot=rot, mirror=mirror)
+        if labels is not None:
+            b.parts[ref].pin_labels = dict(labels)
+        return ref
+
+    u1 = part("DIP8_N", 30, 12, "NE555", labels=library.pinout_presets(library.BUILTIN["DIP8_N"])[0][1])
+    j1 = part("TERM_5.08_2", 4, 6, "9V", labels=library.pinout_presets(library.BUILTIN["TERM_5.08_2"])[0][1])
+    part("R_0.25W_10.16", 44, 6, "1k")                       # R1
+    part("R_0.25W_10.16", 48, 13, "47k", rot=90)             # R2, vertical
+    part("R_0.25W_10.16", 24, 14, "470", mirror=True)        # R3
+    part("C_ELEC_5", 22, 20, "10u", rot=90)                  # C1, + at the top
+    part("C_DISC_5.08", 45, 15, "10n", rot=90)               # C2
+    part("LED5", 14, 14, "LED", mirror=True, ref="D1")               # D1, anode on the right
+    assert (u1, j1) == ("U1", "J1")
+    pos = sc.pin_positions(b)
+    for pin, net in (("J1.1", "VCC"), ("U1.8", "VCC"), ("U1.4", "VCC"), ("R1.1", "VCC"),
+                     ("J1.2", "GND"), ("U1.1", "GND"), ("C1.2", "GND"), ("C2.2", "GND"), ("D1.1", "GND")):
+        sc.add_label(b, pos[pin][0], pos[pin][1], net, "power")
+    sc.add_wire(b, [pos["R1.2"], (48, 6), (48, 13), pos["U1.7"]])          # DIS: R1 - R2 - pin 7
+    sc.add_wire(b, [pos["R2.2"], (48, 20), pos["C1.1"]])                   # THR: R2 - C1 +
+    sc.add_wire(b, [pos["U1.6"], (43, 14), (43, 20)])                      # pin 6 joins that wire
+    sc.add_wire(b, [pos["U1.2"], (27, 13), (27, 20)])                      # TRIG: pin 2 joins it too
+    sc.add_wire(b, [pos["U1.5"], pos["C2.1"]])                             # CV
+    sc.add_wire(b, [pos["U1.3"], pos["R3.1"]])                             # OUT
+    sc.add_wire(b, [pos["R3.2"], pos["D1.2"]])                             # LED anode
+    for x, y, net in ((28, 14, "OUT"), (42, 13, "DIS"), (43, 18, "THR"), (41, 15, "CV")):
+        sc.add_label(b, x, y, net, "net")
     return b
 
 
@@ -411,6 +448,7 @@ def coil_demo() -> Board:
 
 DEMOS: Dict[str, Callable[[], Board]] = {
     "555 LED flasher": flasher_555,
+    "Sketch: 555 LED flasher (draw first, then Place and route from sketch)": sketch_555,
     "5 V regulator": regulator_7805,
     "555 power oscillator": power_oscillator,
     "Logic mix": logic_dip14,

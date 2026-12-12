@@ -235,6 +235,67 @@ def keeps_joints(board: Board, t: Trace, old_pts: Sequence[Point], old_w: Sequen
     return True
 
 
+def _shortcuts(a: Point, b: Point) -> List[List[Point]]:
+    """Octilinear ways from a to b with at most one corner: straight, else 45 + straight either way."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    ax, ay = abs(dx), abs(dy)
+    if ax < 1e-6 or ay < 1e-6 or abs(ax - ay) < 1e-6:
+        return [[]]
+    d = min(ax, ay)
+    sx, sy = (1 if dx > 0 else -1), (1 if dy > 0 else -1)
+    diag = (a[0] + sx * d, a[1] + sy * d)
+    if ax > ay:
+        straight = (a[0] + dx - sx * d, a[1])         # straight along x first, then the 45
+    else:
+        straight = (a[0], a[1] + dy - sy * d)
+    return [[straight], [diag]]
+
+
+def _plen(pts: Sequence[Point]) -> float:
+    return sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(len(pts) - 1))
+
+
+def straighten_points(board: Board, t: Trace, pts: List[Point], w: float, ok) -> List[Point]:
+    """Replace zig-zags by the straight (or straight + 45 degree) path when that is clear.
+
+    Tries to cut out the vertices between pts[i] and pts[j] for the largest j first, so a bolt
+    shaped detour collapses to one straight run. ``ok(new_pts)`` says whether a candidate is
+    allowed (clearance, joints). A candidate must have fewer corners, or the same corners and
+    be shorter, so this never makes a trace worse.
+    """
+    pts = list(pts)
+    changed = True
+    guard = 0
+    while changed and guard < 200 and len(pts) >= 3:
+        changed = False
+        guard += 1
+        n = len(pts)
+        for i in range(0, n - 2):
+            for j in range(n - 1, i + 1, -1):
+                old_mid = j - i - 1
+                best = None
+                for mid in _shortcuts(pts[i], pts[j]):
+                    if len(mid) > old_mid:
+                        continue
+                    cand = pts[:i + 1] + mid + pts[j:]
+                    seg_old, seg_new = pts[i:j + 1], [pts[i]] + mid + [pts[j]]
+                    if len(mid) == old_mid and _plen(seg_new) >= _plen(seg_old) - 1e-6:
+                        continue
+                    if _plen(seg_new) > _plen(seg_old) + 1e-6:
+                        continue
+                    if not _octi_ok(cand) or not ok(cand):
+                        continue
+                    if best is None or len(mid) < len(best[1]):
+                        best = (cand, mid)
+                if best:
+                    pts = best[0]
+                    changed = True
+                    break
+            if changed:
+                break
+    return pts
+
+
 def tidy_trace(board: Board, t: Trace) -> bool:
     """Clean one trace in place. Returns True if anything changed."""
     if len(t.points) < 2:
@@ -250,6 +311,13 @@ def tidy_trace(board: Board, t: Trace) -> bool:
         pts = list(t.points)
         pts = _fix_start(board, t, pts, w)
         pts = list(reversed(_fix_start(board, t, list(reversed(pts)), w)))
+        if not t.manual and len(pts) >= 3 and _octi_ok(pts):
+            base_v = violation_set(board, t.net, pts, w)
+
+            def _ok(c, _t=t, _w=w, _bv=base_v, _old=list(t.points)):
+                return violation_set(board, _t.net, c, _w) <= _bv and \
+                    keeps_joints(board, _t, _old, _t.widths, c, [_w] * (len(c) - 1))
+            pts = straighten_points(board, t, pts, w, _ok)
         ka = _pad_at(board, t.net, pts[0])
         kb = _pad_at(board, t.net, pts[-1])
         keep = 0.0
@@ -297,6 +365,127 @@ def _set_points(t: Trace, pts: List[Point], old_pts: Optional[List[Point]] = Non
             new_w.append(old_w[0])
     t.points = [(round(p[0], 4), round(p[1], 4)) for p in pts]
     t.widths = new_w
+
+
+# ------------------------------------------------------------ rubber band
+FOLLOW_TOL = 0.35        # mm: a trace end this close to a pad centre belongs to that pad
+
+
+def _is_octi(a: Point, b: Point) -> bool:
+    dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+    return dx < 1e-6 or dy < 1e-6 or abs(dx - dy) < 1e-6
+
+
+def _bridge(a: Point, b: Point, prev: Optional[Point]) -> List[Point]:
+    """A 0/45/90 degree path from the fixed point ``a`` to the moved point ``b``. ``prev`` is the
+    point before ``a`` on the trace (if any), so the new first leg does not fold back on it.
+    A tiny 45 degree jog would look like a kink, so a small offset gets a square corner instead
+    (the tidy step then chamfers it)."""
+    if _is_octi(a, b):
+        return [a, b]
+    cands = []
+    m = min(abs(b[0] - a[0]), abs(b[1] - a[1]))
+    if m >= 0.6:
+        cands += [octi_path(a, b, False), octi_path(a, b, True)]
+    cands += [[a, (b[0], a[1]), b], [a, (a[0], b[1]), b]]
+    best, best_score = None, None
+    for path in cands:
+        score = turn_angle(path[0], path[1], path[2])
+        if prev is not None:
+            score = max(score, turn_angle(prev, path[0], path[1]))
+        if best is None or score < best_score - 1e-9:
+            best, best_score = path, score
+    return best
+
+
+def _follow_ends(pts: List[Point], widths: List[float], changed: set) -> Tuple[List[Point], List[float]]:
+    """Make the sections next to moved end points square (0/45/90) again by adding a corner."""
+    pts, widths = list(pts), list(widths) or [0.8]
+    widths = widths + [widths[-1]] * (len(pts) - 1 - len(widths))
+    if 0 in changed and len(pts) >= 2 and not _is_octi(pts[0], pts[1]):
+        path = _bridge(pts[1], pts[0], pts[2] if len(pts) > 2 else None)
+        pts = list(reversed(path)) + pts[2:]
+        widths = [widths[0]] * (len(path) - 1) + widths[1:]
+    if (len(changed) and max(changed) > 0) and len(pts) >= 2 and not _is_octi(pts[-2], pts[-1]):
+        path = _bridge(pts[-2], pts[-1], pts[-3] if len(pts) > 2 else None)
+        pts = pts[:-2] + path
+        widths = widths[:-1] + [widths[-1]] * (len(path) - 1)
+    return pts, widths
+
+
+def part_pin_positions(board: Board, ref: str) -> dict:
+    """{pin: centre} for every pad of a part: call before moving it, hand to ``follow_part`` after."""
+    d = board.get_def(board.parts[ref].part_id)
+    return {"%s.%s" % (ref, pad.name): board.pin_pos("%s.%s" % (ref, pad.name)) for pad in d.pads}
+
+
+def follow_part(board: Board, ref: str, before: dict) -> int:
+    """After a part moved, turned or flipped: drag the end of every trace (and jumper) that was on one
+    of its pads to the pad's new place, adding a corner so the copper stays square, and keep the
+    branches that T-joined those traces attached. Returns how many traces were changed."""
+    if ref not in board.parts:
+        return 0
+    moves = []
+    for pin, old in before.items():
+        if not board.has_pin(pin):
+            continue
+        new = board.pin_pos(pin)
+        if dist(old, new) < 1e-6:
+            continue
+        n = board.net_of(pin)
+        moves.append((old, new, n.name if n else None))
+    if not moves:
+        return 0
+
+    def target(p: Point, net: str) -> Optional[Point]:
+        best = None
+        for old, new, nm in moves:
+            d = dist(p, old)
+            if nm == net and d <= FOLLOW_TOL and (best is None or d < best[0]):
+                best = (d, new)
+        return best[1] if best else None
+
+    changed_traces = []
+    for t in board.traces:
+        if len(t.points) < 2:
+            continue
+        last = len(t.points) - 1
+        pts = list(t.points)
+        hit = set()
+        for k in {0, last}:
+            q = target(t.points[k], t.net)
+            if q is not None:
+                pts[k] = q
+                hit.add(k)
+        if hit:
+            changed_traces.append((t, attached_ends(board, t), pts, hit))
+    moved_ends = {(id(t), k) for t, _a, _p, hit in changed_traces for k in hit}
+    changed_traces = [(t, [a for a in att if (id(a[0]), a[1] % len(a[0].points)) not in moved_ends], pts, hit)
+                      for t, att, pts, hit in changed_traces]
+    old_shape = {id(t): list(t.points) for t, _a, _p, _h in changed_traces}
+    for t, attached, pts, hit in changed_traces:
+        t.points, t.widths = _follow_ends(pts, t.widths, hit)
+        t.points = [(round(x, 4), round(y, 4)) for x, y in t.points]
+    for t, attached, pts, hit in changed_traces:
+        if attached and t.points != old_shape[id(t)]:
+            # the branches were noted before anything moved; take their points as they are now
+            follow_trunk(board, t, [(o, k, list(o.points)) for o, k, _b in attached])
+    for j in board.jumpers:
+        qa, qb = target(j.a, j.net), target(j.b, j.net)
+        if qa is not None:
+            j.a = qa
+        if qb is not None:
+            j.b = qb
+    for t, attached, pts, hit in changed_traces:
+        keep_pts, keep_w = list(t.points), list(t.widths)
+        try:
+            tidy_trace(board, t)
+            if not _octi_ok(t.points):         # a tidy that leaves odd angles is worse than none
+                t.points, t.widths = keep_pts, keep_w
+        except Exception:                      # tidying is cosmetic: never lose the move over it
+            t.points, t.widths = keep_pts, keep_w
+    board.touch()
+    return len(changed_traces)
 
 
 # ------------------------------------------------------------------- dragging

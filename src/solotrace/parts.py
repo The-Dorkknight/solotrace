@@ -80,6 +80,8 @@ class PartDef:
     keepouts: List[tuple] = field(default_factory=list)
     # pad pairs that are one net from the moment the part is placed, e.g. a coil's inner end and its wire landing
     ties: List[tuple] = field(default_factory=list)
+    # pin-function labels that come with the part (pad name -> label), e.g. read from a datasheet
+    labels: Dict[str, str] = field(default_factory=dict)
 
     def centroid(self) -> Tuple[float, float]:
         if not self.pads:
@@ -102,7 +104,8 @@ class PartDef:
                 **({"strokes": [{"pad": n, "w": w, "pts": [[x, y] for x, y in pts]} for n, pts, w in self.strokes]}
                    if self.strokes else {}),
                 **({"keepouts": [list(k) for k in self.keepouts]} if self.keepouts else {}),
-                **({"ties": [list(t) for t in self.ties]} if self.ties else {})}
+                **({"ties": [list(t) for t in self.ties]} if self.ties else {}),
+                **({"labels": dict(self.labels)} if self.labels else {})}
 
     @staticmethod
     def from_dict(d: dict) -> "PartDef":
@@ -118,7 +121,8 @@ class PartDef:
             strokes=[(str(k["pad"]), tuple((float(x), float(y)) for x, y in k["pts"]), float(k["w"]))
                      for k in d.get("strokes", [])],
             keepouts=[tuple(float(v) for v in k) for k in d.get("keepouts", [])],
-            ties=[(str(t[0]), str(t[1])) for t in d.get("ties", [])])
+            ties=[(str(t[0]), str(t[1])) for t in d.get("ties", [])],
+            labels={str(k): str(v) for k, v in (d.get("labels") or {}).items()})
 
 
 def body_copper(part: PartDef, net, tag: tuple, ox: float, oy: float, rot: int = 0, flip: bool = False) -> list:

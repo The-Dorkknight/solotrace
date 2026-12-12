@@ -30,12 +30,12 @@ input[type=range] { padding: 0; accent-color: var(--copper); width: 100%; }
 
 #wip { background: var(--wip); color: #fff; font-weight: 700; text-align: center; padding: 3px 8px; font-size: 12px; }
 
-#topbar { display: flex; align-items: center; gap: 10px; background: var(--bar); color: var(--bar-ink); padding: 4px 8px; flex-wrap: wrap; }
+#topbar { display: flex; align-items: center; gap: 6px; background: var(--bar); color: var(--bar-ink); padding: 4px 8px; flex-wrap: wrap; }
 #menubar { display: flex; gap: 2px; }
-.menu { padding: 5px 9px; border-radius: 4px; cursor: pointer; user-select: none; }
+.menu { padding: 5px 7px; border-radius: 4px; cursor: pointer; user-select: none; }
 .menu:hover, .menu.open { background: var(--bar2); }
-#tools { display: flex; gap: 2px; border-left: 1px solid #3d5366; padding-left: 10px; }
-.tool { background: transparent; color: var(--bar-ink); font-weight: 600; padding: 5px 9px; }
+#tools { display: flex; gap: 1px; border-left: 1px solid #3d5366; padding-left: 6px; }
+.tool { background: transparent; color: var(--bar-ink); font-weight: 600; padding: 5px 7px; }
 .tool:hover { background: var(--bar2); }
 .tool.active { background: var(--copper); color: #fff; }
 #topright { margin-left: auto; display: flex; gap: 4px; }
@@ -119,6 +119,7 @@ input[type=range] { padding: 0; accent-color: var(--copper); width: 100%; }
 #modal-back { position: fixed; inset: 0; background: rgba(10, 20, 30, .55); z-index: 100; display: flex; align-items: center; justify-content: center; }
 #modal { background: var(--panel); border-radius: 6px; box-shadow: 0 10px 40px rgba(0,0,0,.4); padding: 14px 16px; max-width: min(1000px, 94vw); max-height: 92vh; overflow-y: auto; min-width: 360px; }
 #modal h2 { margin: 0 0 8px; font-size: 16px; }
+#modal .warnbox.danger { background: #b00020; font-weight: 700; border: 2px solid #ffd2d9; }
 #modal .warnbox { background: #b8860b; color: #fff; padding: 6px 8px; border-radius: 4px; margin-bottom: 8px; }
 #modal .info { color: var(--muted); font-size: 12px; margin: 6px 0; max-width: 560px; }
 #modal .error { color: #b00; font-weight: 600; margin: 6px 0; white-space: pre-wrap; }
@@ -147,3 +148,15 @@ input[type=range] { padding: 0; accent-color: var(--copper); width: 100%; }
 /* the in-browser version: shown while Python loads */
 #loading { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; text-align: center;
            white-space: pre-wrap; padding: 24px; background: rgba(22, 48, 28, .94); color: #e9f7ec; font: 600 16px system-ui, sans-serif; }
+
+/* Schematic tab */
+#views { display: flex; gap: 2px; border-left: 1px solid #3d5366; padding-left: 6px; }
+.view { background: transparent; color: var(--bar-ink); font-weight: 700; padding: 4px 9px; border: 1px solid #3d5366; }
+.view:hover { background: var(--bar2); }
+.view.active { background: var(--teal); color: #fff; border-color: var(--teal); }
+#sch-tools { display: flex; gap: 2px; border-left: 1px solid #3d5366; padding-left: 10px; }
+.stool { background: transparent; color: var(--bar-ink); font-weight: 600; padding: 5px 9px; }
+.stool:hover { background: var(--bar2); }
+.stool.active { background: var(--copper); color: #fff; }
+#sch { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; outline: none; }
+#sch-input { position: absolute; z-index: 5; width: 140px; font-weight: 600; }

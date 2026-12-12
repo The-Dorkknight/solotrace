@@ -83,6 +83,19 @@ def _post(se: Session, p: str, body: dict) -> Reply:
         return _json({"png": base64.b64encode(png).decode("ascii"), "summary": job.summary(),
                       "warnings": job.warnings,
                       "options": "%s, %g mm/min, %g%%, %g mm lines" % (o.mode, o.feed, o.power, o.line_interval)})
+    if p == "/api/printresist/preview":
+        job, o, probs = se.resist_job(body.get("values") or {})
+        if job is None:
+            return _json({"error": "\n".join(probs)})
+        png = se.laser_preview_png(job)
+        return _json({"png": base64.b64encode(png).decode("ascii"), "summary": job.summary(),
+                      "warnings": job.warnings,
+                      "options": "Z %.2f mm, %g mm lines, %g mm/min" % (o.z_print, o.line_width, o.feed)})
+    if p == "/api/printresist/gcode":
+        job, o, probs = se.resist_job(body.get("values") or {})
+        if job is None:
+            return _json({"error": "\n".join(probs)}, 400)
+        return 200, job.gcode.encode("utf-8"), "text/plain", se.file_name("_resist.gcode")
     if p == "/api/laser/gcode":
         kind = str(body.get("kind", "board"))
         if kind != "board":

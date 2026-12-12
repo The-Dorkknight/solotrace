@@ -105,6 +105,18 @@
 - **The coil engine is a sum of straight bars.** Rosa self inductance per bar, Grover mutual inductance per parallel pair. It was chosen over a fitted formula (Mohan 1999, Wheeler) because it needs no coefficient table and handles non-square spirals; the Mohan formula is the cross-check in the tests (+1.3 %, +1.4 %, +2.5 % on three square coils). The search tries turns 1..79 and 40 pitches each, keeps the gap above the limit and the hollow big enough for the inner pad, and prefers fewer turns and a wider gap among near-equal answers.
 - **The inner end is a wire, and the part says so.** A one-sided spiral cannot bring its centre out. `PartDef.ties` lists pad pairs joined by a wire; `Board.components` unions them, so airwires and the router treat them as one piece. The first version left the pins separate and the router could not make a jumper from a pad inside a hard keep-out (2 connections stayed unrouted).
 
+### The Schematic tab (0.12.0)
+
+- **One connection list, two views** (chosen). The board's nets are the single truth and a schematic edit applies the *difference* to them. Rejected: a separate schematic netlist pushed to the board with a button (two lists can disagree, and that is where other programs lose people's work), and rebuilding the nets from the whole drawing after each edit (it would delete connections that were made in the layout and never drawn).
+- **Drag keeps the wires** (chosen): wire ends and labels on a symbol's pins move with it and stay square. Rejected: leaving wires behind (moving a part would silently disconnect it from the board).
+- **Crossing wires do not join; a wire end on a wire does** (chosen, as in the usual schematic programs); no explicit junction objects, the dot is drawn where a join happens. Rejected: joining on any crossing (surprising), and requiring a junction marker (one more thing to forget).
+- **Labels at the same name are one net**, so a ground flag or a net flag works anywhere; a net label that gets a new name renames the board's net, taking an existing net's name from it if needed.
+- **Parts that exist only in the sketch are real board parts parked outside the board** rather than a second kind of object; Auto-place already scatters parts that are off the board, so *Place and route from sketch* needed no new placer.
+- **IEC symbols by default**, US zig-zag resistor as an option; boxes (pins in the part's own order) for everything that is not a simple part; transistor symbols only when the part has pin labels, because the pin order of a three-lead package is exactly what makers get wrong.
+- **Whole-number pins** on a 2.54 mm grid (so exact meeting of wire ends and pins, no tolerance).
+- **How it was checked:** 720 random edit steps (wires, labels, moves, turns, deletes) after each of which the board's nets must equal the drawing's groups; this found one real bug (a label that moved with a pin renamed a net and re-joined a split net).
+- **Not tested:** nobody has drawn a real project in it; only Chromium; not timed on a 7th-gen Core i3 (the sketch itself is light: the work per edit is one union-find over the pins and wires).
+
 ## Measurements
 
 ### 0.8: has auto-route got lazier? (12 boards, 12 s budget, development machine)
@@ -165,6 +177,21 @@ A slowdown while drawing a wire on an i5 laptop with 8 GB was reported. Profilin
 
 Moving the drawing to C would not have helped: the time was spent inside Tk creating canvas items, which is already C. C would help the router and the placer; see Ideas.
 
+### Auto-place in 0.12.1: restarts, polish, size and straightness (17 Nov 2026)
+
+Why: the first real feedback on 0.12.0 was that Auto-place was "sub optimal". What changed in `placer.py`: four annealing runs from different scatterings sharing the time limit (the cheapest kept), `2500 x parts` moves per run on bigger boards (at least 30000), a zero-temperature polish (each part one and two grid steps away in eight directions, and turned, kept when the cost drops), `0.6 per mm` of width + height of the box round all parts (`W_EXTENT`), and `0.25 per mm` that a ratsnest line is off level or upright (`W_ALIGN`; a trace there has to bend).
+
+How it was judged: place, then route with the same router and a 40 s limit, old placer against new, parts all started at one point. **One run each per board, so a trend and not a statistic**; routing has a time limit, so a re-run can differ a little.
+
+| Board | Crossings (ratsnest) old / new | Routed copper, mm old / new | Jumpers old / new | Left unrouted old / new | Parts box, mm old / new |
+|---|---|---|---|---|---|
+| 555 flasher | 3 / 1 | 333 / 265 | 0 / 0 | 0 / 0 | 47 x 27 / 42 x 31 |
+| Power oscillator | 1 / 1 | 262 / 228 | 1 / 0 | 0 / 0 | 45 x 41 / 40 x 33 |
+| Logic, three DIP-14 | 6 / 4 | 281 / 362 | 8 / 7 | **2 / 0** | 49 x 46 / 44 x 37 |
+| Random, 14 parts | 14 / 7 | 687 / 610 | 10 / 8 | 0 / 0 | 99 x 61 / 56 x 56 |
+
+The logic board's copper total is higher only because the old layout left two nets unrouted. Cost: placing takes 11 to 24 s instead of 3 to 6 s (the limit is 25 s). Not measured: a real board somebody built, a 7th-generation i3, and the in-browser version (which cannot cancel a job).
+
 ## Design details worth knowing
 
 - **Heading in the router state.** The A* state is position *and* direction, with a turn cost, so a 90° bend becomes two 45° turns and long straight runs win over staircases.
@@ -197,7 +224,18 @@ Moving the drawing to C would not have helped: the time was spent inside Tk crea
 
 Found while making the power-oscillator demo (0.3): a 2.5 mm power net could not be routed from the middle pin of a TO-220, because at 2.54 mm pitch a trace that wide plus 0.3 mm clearance does not fit between the neighbouring pads (it misses by 0.01 mm at 2.5 mm). The demo uses 2 mm; a "neck-down" that narrows the first millimetres near a pad is on the ideas list.
 
+### 0.11: part from a datasheet PDF, small flat power packages
+
+- **Read the text, not the picture.** A datasheet's package sketch is nearly always vector drawing plus real text, so the pin numbers and names are words with positions. Reading those is cheap and needs no add-ons; reading pictures (OCR) would need a large library or a model and was rejected for a 7th-gen i3 and the in-browser version. The cost: scanned datasheets give nothing, and the app says so.
+- **A PDF reader of our own** (`pdftext.py`, about 1 200 lines) instead of pypdf / pdfminer: the project is stdlib-only and must run in Pyodide without extra packages. It scans the file for objects instead of trusting the cross-reference table, so damaged files still give text; streams are decoded only when needed, so pictures are never touched. The AES code is a straightforward FIPS-197 implementation checked against the standard's vectors; it is slow in pure Python but only runs on the content streams (AES-256 key checking takes about 0.7 s on the development machine).
+- **Footprint by name, not by drawing.** The package dimensions in a datasheet are a drawing with a table of letters; reading them reliably is a project of its own. Instead the package name picks a library footprint (or a DIP / SIP made to measure) and the user can pick another.
+- **Three kinds of evidence, one vote.** Tables and sketches usually agree; when they do not, the candidate that fills pins 1..N best wins and the others only fill gaps. A table gets a small bonus over a sketch because sketches pick up stray numbers more easily.
+- **Labels stay short** (6 characters, with a list of common shortenings), because they are drawn on the board next to the pads.
+- **TO-126 at 2.54 mm.** KiCad's vertical TO-126 footprint uses 2.54 mm between pins; makers' drawings vary, so the part note says to check. TO-220F reuses the TO-220 pins with KiCad's body size and 1.2 mm holes; IPAK is 2.29 mm.
+
 ## Not tested (be honest)
+
+- **0.11: the datasheet reader** has only been run on mock datasheets made for the tests (`tools/make_test_datasheets.py`), 38 sample PDFs from the py-pdf project, 9 TeX font manuals and fuzzed copies of them. The build machine could not download any real maker's datasheet (TI, ST, onsemi, Microchip and the datasheet sites are blocked there), so how often it is right on real ones is **unknown**. Not tried in Firefox or Safari, not timed on a 7th-gen i3.
 
 - **0.9: the hole strips and the three breakout boards** were checked by unit tests, DRC, an independent Gerber read and the autorouter only: never etched, never soldered, no module plugged in. The strip drill (1.0 mm) and 2.54 mm hole pitch are the library's usual values. The XIAO 5V pad is the USB 5 V line according to Seeed's symbol; back-feeding it was not looked up. The wire lock was tested with unit tests and scripted events; no person has used it. The custom-footprint text editor drops a pad's `holes`.
 

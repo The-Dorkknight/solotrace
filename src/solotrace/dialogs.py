@@ -11,7 +11,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional
 
-from . import coil as coilmod, library
+from . import coil as coilmod, datasheet as dsmod, library
 from .board import Board
 from .laser import (LaserOptions, MODES, PHECDA_AREA, frame_gcode, generate, speed_power_card, trace_ladder_card)
 from .parts import PadDef, PartDef
@@ -136,7 +136,7 @@ class IslandDialog:
         self.grow = tk.StringVar(value="%g" % st.island_grow)
         ttk.Entry(d, textvariable=self.grow, width=10).grid(row=4, column=1, sticky="w", **pad)
         n_tht = sum(1 for r, pl in b.parts.items() if (pl.style != "dead" or pl.pad_styles) and not b.is_smd(r))
-        self.dead = tk.BooleanVar(value=(not st.island_mode) and n_tht > 0)
+        self.dead = tk.BooleanVar(value=False)
         ttk.Checkbutton(d, text="Make every pad a deadbug pad (no holes to drill; %d part(s) to change)" % n_tht,
                         variable=self.dead).grid(row=5, column=0, columnspan=2, sticky="w", **pad)
         self.drop = tk.BooleanVar(value=st.island_drop_floating)
@@ -418,6 +418,119 @@ class CoilDialog:
         self.app.reload_library()
         self.app.arm_part(part.id)
         self.app.status("Saved %s to %s. It is under My parts and armed: click the board to place it." % (part.name, fn))
+        self.d.destroy()
+
+
+class DatasheetDialog:
+    """Part from a datasheet PDF: read the text, guess the package and the pin names, let the user check them."""
+
+    def __init__(self, app, path: Optional[str] = None) -> None:
+        self.app = app
+        self.res: Optional[dsmod.DatasheetResult] = None
+        self.file = ""
+        d = self.d = tk.Toplevel(app.root)
+        d.title("Part from a datasheet PDF")
+        d.transient(app.root)
+        f = ttk.Frame(d, padding=10)
+        f.pack(fill="both", expand=True)
+        f.columnconfigure(1, weight=1)
+        top = ttk.Frame(f)
+        top.grid(row=0, column=0, columnspan=2, sticky="we")
+        ttk.Button(top, text="Open a datasheet PDF...", command=self.pick).pack(side="left")
+        self.file_lbl = ttk.Label(top, text="  No file yet.", style="Muted.TLabel")
+        self.file_lbl.pack(side="left")
+        self.v = {k: tk.StringVar() for k in ("name", "fp", "labels")}
+        ttk.Label(f, text="Part name").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Entry(f, textvariable=self.v["name"], width=50).grid(row=1, column=1, sticky="we", pady=2)
+        ttk.Label(f, text="Footprint").grid(row=2, column=0, sticky="w", pady=2)
+        self.fp = ttk.Combobox(f, textvariable=self.v["fp"], state="readonly", width=70)
+        self.fp.grid(row=2, column=1, sticky="we", pady=2)
+        self.fp.bind("<<ComboboxSelected>>", lambda e: self.relabel())
+        ttk.Label(f, text="Pin labels, pin 1 first\n('.' = none)").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Entry(f, textvariable=self.v["labels"], width=70).grid(row=3, column=1, sticky="we", pady=2)
+        self.rep = tk.Text(f, width=80, height=8, wrap="word", relief="flat", bg="#f4f6f8")
+        self.rep.grid(row=4, column=0, columnspan=2, sticky="nsew", pady=6)
+        f.rowconfigure(4, weight=1)
+        ttk.Label(f, text="CHECK the names against the datasheet's drawing before etching: this is a best guess from "
+                          "the text of the PDF (pictures, such as a scanned datasheet, cannot be read). Labels longer "
+                          "than 6 characters are shortened.", wraplength=560, justify="left").grid(
+            row=5, column=0, columnspan=2, sticky="w")
+        bf = ttk.Frame(f)
+        bf.grid(row=6, column=0, columnspan=2, pady=8)
+        ttk.Button(bf, text="Save part and place", command=self.save).pack(side="left", padx=3)
+        ttk.Button(bf, text="Close", command=d.destroy).pack(side="left", padx=3)
+        self.keys: List[str] = []
+        self._show("Pick the PDF datasheet of a part. SoloTrace reads its text, guesses the package from names like "
+                   "PDIP-8, TO-220 or TO-126 and reads the pin names from the pin table and the package sketch.")
+        if path:
+            self.load(path)
+
+    def _show(self, text: str) -> None:
+        self.rep.configure(state="normal")
+        self.rep.delete("1.0", "end")
+        self.rep.insert("1.0", text)
+        self.rep.configure(state="disabled")
+
+    def pick(self) -> None:
+        p = filedialog.askopenfilename(parent=self.d, filetypes=[("PDF datasheet", "*.pdf"), ("All files", "*")])
+        if p:
+            self.load(p)
+
+    def load(self, path: str) -> None:
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError as exc:
+            messagebox.showerror("SoloTrace", "Could not open the file:\n%s" % exc, parent=self.d)
+            return
+        self.file = os.path.basename(path)
+
+        def prog(i: int, n: int) -> None:          # a life sign on slow PCs
+            self._show("Reading %s: page %d of %d..." % (self.file, i, n))
+            self.d.update()
+        try:
+            self.res = dsmod.analyse(data, self.file, progress=prog)
+        except dsmod.PdfError as exc:
+            self._show("Could not read %s: %s" % (self.file, exc))
+            return
+        except Exception as exc:      # noqa: BLE001  a damaged file must never stop the app
+            self._show("Could not read %s (%s: %s). Try saving it again as a new PDF from a PDF viewer."
+                       % (self.file, type(exc).__name__, exc))
+            return
+        self.file_lbl.configure(text="  " + self.file)
+        choices = self.res.footprint_choices()
+        self.keys = [k for k, _ in choices]
+        self.fp.configure(values=["%s  -  %s" % (k, t) for k, t in choices])
+        self.v["name"].set(self.res.name)
+        if self.keys:
+            self.fp.current(0)
+        self.relabel()
+
+    def key(self) -> str:
+        i = self.fp.current()
+        return self.keys[i] if 0 <= i < len(self.keys) else ""
+
+    def relabel(self) -> None:
+        if self.res is None or not self.key():
+            return
+        self.v["labels"].set(self.res.labels_text(self.key()))
+        fp = dsmod.footprint_for(self.key())
+        self._show(self.res.report(self.key()) + ("\n\nFootprint: " + fp.note if fp is not None and fp.note else ""))
+
+    def save(self) -> None:
+        if not self.key():
+            messagebox.showinfo("SoloTrace", "Open a datasheet PDF first (or pick a footprint).", parent=self.d)
+            return
+        try:
+            part = dsmod.make_part(self.key(), self.v["labels"].get(), self.v["name"].get(), self.file)
+            fn = library.save_user_part(part)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("SoloTrace", "Could not save the part:\n%s" % exc, parent=self.d)
+            return
+        self.app.reload_library()
+        self.app.arm_part(part.id)
+        self.app.status("Saved %s to %s with %d pin labels. It is under My parts and armed: click the board to place it."
+                        % (part.name, fn, len(part.labels)))
         self.d.destroy()
 
 
